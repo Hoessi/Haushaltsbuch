@@ -723,6 +723,13 @@ kbd{font-family:var(--font-body);font-size:12px;border:1px solid var(--line-stro
 .tx .clip{font-size:12px;margin-left:4px;color:var(--fg-3)}
 .more-widgets{display:block;width:100%;padding:14px;border:1px dashed var(--line);border-radius:14px;background:transparent;color:var(--fg-3);font-weight:600;font-size:var(--fs-sm)}
 
+/* Monatsende-Prognose im Hero */
+.hero-fc{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin-top:10px;padding:10px 12px;width:100%;text-align:left;border:1px solid rgba(255,255,255,.18);border-radius:12px;background:rgba(255,255,255,.07);color:var(--hero-fg-2);font:inherit;font-size:var(--fs-xs);cursor:pointer}
+.hero-fc strong{color:var(--hero-fg);font-size:var(--fs-md,16px);font-weight:700}
+.hero-fc .fc-p{margin-left:auto;font-weight:600;color:var(--hero-save)}
+.hero-fc .fc-p.mid{color:#f2c46b}
+.hero-fc .fc-p.bad{color:#ff9b85}
+
 </style>
 </head>
 <body>
@@ -1531,6 +1538,30 @@ function avgMonthly(catId, k, n=3){
   let sum = 0; for (const m of ms) sum += expByCat(state.tx.filter(t => ym(t.date) === m)).get(catId) || 0;
   return sum / ms.length;
 }
+// Monatsende-Prognose: Bekanntes (Buchungen, offene Fixkosten, erwartete regelmäßige Einnahmen) ist fix,
+// die variablen Ausgaben der restlichen Tage werden 2000-mal aus deinen echten Tagesausgaben der letzten 90 Tage gezogen (Bootstrap).
+// Ergebnis: Median, 80-%-Bereich und Wahrscheinlichkeit, im Plus zu bleiben. Deterministisch (fester Startwert), damit die Zahl nicht springt.
+function monthForecast(k){
+  const csv = state.tx.filter(t => t.src === "csv").map(t => t.date).sort();
+  if (csv.length < 20) return null;
+  const newest = csv[csv.length-1], first = csv[0], endK = k + "-" + String(dim(k)).padStart(2,"0");
+  const from = addDays(newest, -89) > first ? addDays(newest, -89) : first;
+  const span = daysBetween(from, newest) + 1;
+  if (span < 28) return null;
+  const rec = recurringIds(), daily = new Map();
+  for (const t of state.tx) if (t.date >= from && t.date <= newest && t.amount < 0 && !isNeutral(t.cat) && !rec.has(t.id)) daily.set(t.date, (daily.get(t.date)||0) - t.amount);
+  const pool = []; for (let i = 0; i < span; i++) pool.push(daily.get(addDays(from, i)) || 0);
+  // Tage, deren variable Ausgaben noch fehlen: nach der neuesten Bankbuchung bis Monatsende
+  const startD = newest >= k + "-01" ? addDays(newest, 1) : k + "-01";
+  const rest = startD > endK ? 0 : daysBetween(startD, endK) + 1;
+  const p = monthPlan(k), base = p.inc + p.openInc - p.exp - p.openExp;
+  let seed = 1234567; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const N = 2000, res = new Float64Array(N);
+  for (let s = 0; s < N; s++){ let v = 0; for (let d = 0; d < rest; d++) v += pool[Math.floor(rnd() * pool.length)]; res[s] = base - v; }
+  res.sort();
+  const q = x => res[Math.min(N-1, Math.floor(x * N))];
+  return {mid:q(0.5), lo:q(0.1), hi:q(0.9), plus:res.filter(v => v >= 0).length / N, rest, days:span, from, newest, perDay:pool.reduce((a,b) => a+b, 0) / span, base};
+}
 function variablePerDay(k){
   const rec = recurringIds();
   const ms = []; for (let i = 1; i <= 3; i++){ const m = ymShift(k,-i); if (state.tx.some(t => ym(t.date) === m)) ms.push(m); }
@@ -1668,6 +1699,8 @@ function heroCard(b){
     if (!isCur) sub = `Erwartete Einnahmen minus erwartete Fixkosten. Variable Ausgaben kommen noch dazu.`;
     else if (p.available > 0) sub = `Das sind <strong class="amt">${esc(fmt0(p.perDay))} pro Tag</strong> für die restlichen ${p.daysLeft} Tag${p.daysLeft === 1 ? "" : "e"}.${p.openExp ? " Offene Fixkosten sind schon abgezogen." : ""}`;
     else sub = `Du liegst <strong class="amt">${esc(fmt(-p.available))}</strong> über deinen Einnahmen.${p.openExp ? " Offene Fixkosten sind eingerechnet." : ""}`;
+    const fc = isCur ? monthForecast(k) : null;
+    if (fc && fc.rest > 0) sub += `<button type="button" class="hero-fc" data-act="fc-info"><span>Prognose Monatsende</span><strong class="amt">${fc.mid >= 0.5 ? "+" : ""}${esc(fmt0(fc.mid))}</strong><span class="amt">meist ${esc(fmt0(fc.lo))} bis ${fc.hi >= 0.5 ? "+" : ""}${esc(fmt0(fc.hi))}</span><span class="fc-p${fc.plus < 0.5 ? " bad" : fc.plus < 0.8 ? " mid" : ""}">${n0.format(fc.plus*100)} % Chance im Plus ›</span></button>`;
     const total = Math.max(p.inc + p.openInc, p.exp + p.openExp, 1);
     split = `<i class="s-exp" style="width:${(p.exp/total*100).toFixed(1)}%"></i>${p.openExp ? `<i class="s-open" style="width:${(p.openExp/total*100).toFixed(1)}%"></i>` : ""}${p.available > 0 ? `<i class="s-save" style="flex:1"></i>` : ""}`;
     legend = `<div class="hero-legend"><span><i style="background:var(--hero-exp)"></i>ausgegeben</span>${p.openExp ? `<span><i style="background:repeating-linear-gradient(135deg,var(--hero-exp) 0 3px,transparent 3px 6px)"></i>Fixkosten offen</span>` : ""}<span><i style="background:var(--hero-save)"></i>verfügbar</span></div>`;
@@ -1844,6 +1877,24 @@ function wBurn(b){
 }
 
 /* ---------- Auffälligkeiten ---------- */
+// Robuste Ausreißer-Erkennung: Betrag weit über dem Median der bisherigen Zahlungen beim selben Empfänger
+// (Median + 4 × MAD, mindestens doppelt so hoch und 25 € mehr). Unempfindlich gegen einzelne frühere Ausreißer.
+function outlier(list){
+  const by = new Map();
+  for (const t of state.tx){ if (t.amount >= 0 || isNeutral(t.cat)) continue; const k = normKey(t.name); if (k.length < 2) continue; if (!by.has(k)) by.set(k, []); by.get(k).push(t); }
+  let best = null;
+  for (const t of list){
+    if (t.amount >= 0 || isNeutral(t.cat)) continue;
+    const hist = (by.get(normKey(t.name)) || []).filter(x => x !== t && x.date < t.date).map(x => -x.amount);
+    if (hist.length < 5) continue;
+    const med = median(hist), mad = median(hist.map(a => Math.abs(a - med))) * 1.4826, a = -t.amount;
+    const z = (a - med) / Math.max(mad, med * 0.1, 1);
+    if (a >= med * 2 && a - med >= 25 && z >= 4 && (!best || z > best.z)) best = {t, med, z};
+  }
+  if (!best) return null;
+  const t = best.t;
+  return {tone:"warn", mk:"!", act:`data-act="edit-tx" data-id="${esc(t.id)}"`, html:`Ungewöhnlich: <b>${esc(shortName(t.name))}</b> ${A(-t.amount)} am ${esc(dShort(t.date))}. Sonst zahlst du dort meist ${A(best.med)}.`};
+}
 function insightsList(b){
   const out = []; let bk = null;
   const list = txIn(b), pb = prevBounds(b);
@@ -1865,6 +1916,7 @@ function insightsList(b){
   const over = budgetRows(k).filter(r => r.left < 0);
   if (over.length) out.push({tone:"crit", mk:"!", act:`data-tab-go="budgets"`, html:`${over.length === 1 ? `Budget <b>${esc(catName(over[0].id))}</b> ist` : `<b>${over.length} Budgets</b> sind`} im ${esc(mName(k))} überschritten.`});
   const rec = detectRecurring().filter(r => r.active && r.sign < 0);
+  const odd = outlier(list); if (odd) out.unshift(odd);
   const unc = list.filter(t => t.amount < 0 && t.cat === "Sonstiges"), uncSum = unc.reduce((a,t) => a - t.amount, 0), allExp = sums(list).exp;
   if (unc.length >= 3 && allExp > 0 && uncSum / allExp >= 0.05) out.push({tone:"warn", mk:"?", act:`data-act="filter-cat" data-c="Sonstiges"`, html:`<b>${unc.length} Ausgaben (${A(uncSum)})</b> haben keine Kategorie. Antippen und zuordnen; mit „künftig immer“ merkt sich die App den Empfänger.`});
   const shared = rec.find(r => r.share);
@@ -2631,6 +2683,15 @@ function recurAmtSheet(key){
   });
   if ($("#raReset", box)) $("#raReset", box).addEventListener("click", () => { delete state.recurAmt[key]; done(); });
 }
+function fcSheet(){
+  const k = ym(TODAY), fc = monthForecast(k); if (!fc) return;
+  openSheet(`${sheetHead("So entsteht die Prognose")}
+    <div class="stack" style="gap:var(--s-3);font-size:var(--fs-sm)">
+    <p><strong>Fix eingerechnet:</strong> Buchungen im ${esc(mName(k))}, noch offene Fixkosten und erwartete regelmäßige Einnahmen (mit ihrem aktuellen Betrag). Zusammen <span class="amt">${esc(fmtS(fc.base))}</span>.</p>
+    <p><strong>Simuliert:</strong> deine variablen Ausgaben für die ${fc.rest} Tage bis Monatsende, für die noch keine Bankbuchungen da sind. Dafür zieht die App 2.000-mal zufällig Tage aus deinen echten Tagesausgaben vom ${esc(dDE(fc.from))} bis ${esc(dDE(fc.newest))} (${fc.days} Tage, im Schnitt <span class="amt">${esc(fmt(fc.perDay))}</span> pro Tag, Fixkosten nicht mitgezählt). So stecken auch deine teuren und deine sparsamen Tage drin.</p>
+    <p><strong>Ergebnis:</strong> in der Mitte <span class="amt">${esc(fmtS(fc.mid))}</span>. In 8 von 10 Simulationen liegt das Monatsende zwischen <span class="amt">${esc(fmt0(fc.lo))}</span> und <span class="amt">${esc(fmt0(fc.hi))}</span>. In ${n0.format(fc.plus*100)} % der Simulationen bleibst du im Plus.</p>
+    <p class="note">Nicht enthalten: einmalige Einnahmen, die noch nicht gebucht sind, und Ausgaben, die es in den letzten 90 Tagen nicht gab. Je aktueller der Import, desto genauer.</p></div>`);
+}
 function anchorSheet(){
   const a = state.anchor;
   const box = openSheet(`<form id="anForm" class="stack" style="gap:var(--s-4)" novalidate>
@@ -3087,6 +3148,7 @@ document.addEventListener("click", e => {
     case "filter-ins": drill({ins:"open"}); break;
     case "filter-ins-exp": drill({ins:"exp"}); break;
     case "recur-amt": recurAmtSheet(el.dataset.k); break;
+    case "fc-info": fcSheet(); break;
     case "edit-tx": { const t = state.tx.find(x => x.id === el.dataset.id); if (t) txSheet(t); break; }
     case "sel-tx": { const id = el.dataset.id; if (ui.sel.has(id)) ui.sel.delete(id); else ui.sel.add(id); const keep = scrollY; render(); scrollTo({top:keep}); break; }
     case "del-tx": deleteTx([el.dataset.id]); break;
