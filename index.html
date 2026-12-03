@@ -730,6 +730,35 @@ kbd{font-family:var(--font-body);font-size:12px;border:1px solid var(--line-stro
 .hero-fc .fc-p.mid{color:#f2c46b}
 .hero-fc .fc-p.bad{color:#ff9b85}
 
+/* Hero kompakt: Datenstand, Testkauf, Quantil-Balken */
+.hero-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.stand{border:0;background:transparent;color:var(--hero-fg-2);font:inherit;font-size:var(--fs-xs);padding:2px 0;cursor:pointer;white-space:nowrap}
+.stand.old{color:#2b1d00;background:#f2c46b;border-radius:999px;padding:2px 8px;font-weight:600}
+.hero-main{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.hero-test{flex:none;border:1px solid rgba(255,255,255,.28);background:transparent;color:var(--hero-fg);border-radius:999px;padding:6px 10px;font:inherit;font-size:var(--fs-xs);font-weight:600;cursor:pointer}
+.hero-test.on{background:rgba(255,255,255,.16)}
+.test-row{display:flex;align-items:center;gap:8px;margin-top:8px}
+.test-row label{font-size:var(--fs-xs);color:var(--hero-fg-2)}
+.test-row input{width:110px;min-height:36px;border-radius:10px;border:1px solid rgba(255,255,255,.3);background:rgba(0,0,0,.18);color:var(--hero-fg);padding:4px 10px;font:inherit;font-variant-numeric:tabular-nums}
+.test-row .icon-btn{color:var(--hero-fg)}
+.hero-fc{display:flex;flex-direction:column;gap:6px}
+.hero-fc .fc-row{display:flex;align-items:baseline;gap:10px;width:100%}
+.hero-fc .fc-row .fc-p{margin-left:auto}
+.hero-fc .fc-ends{justify-content:space-between;font-size:11px;opacity:.85}
+.fc-bar{width:100%;height:14px;display:block;overflow:visible}
+.fc-whisk{stroke:rgba(255,255,255,.35);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.fc-box{fill:rgba(255,255,255,.28)}
+.fc-neg{fill:rgba(255,120,100,.6)}
+.fc-zero{stroke:#fff;stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-dasharray:2 2}
+.fc-mid{stroke:var(--hero-save);stroke-width:3;vector-effect:non-scaling-stroke}
+/* Kennzahlen am Handy als Raster statt Wischleiste */
+@media (max-width:899px){
+  .kpis{display:grid;grid-template-columns:1fr 1fr;overflow:visible;margin-inline:0;padding:0}
+  .kpis .kpi{flex:none;min-width:0}
+  .kpis .kpi:last-child:nth-child(odd){grid-column:1 / -1}
+}
+.fc-mid.neg{stroke:#fff}
+
 </style>
 </head>
 <body>
@@ -1548,19 +1577,37 @@ function monthForecast(k){
   const from = addDays(newest, -89) > first ? addDays(newest, -89) : first;
   const span = daysBetween(from, newest) + 1;
   if (span < 28) return null;
-  const rec = recurringIds(), daily = new Map();
-  for (const t of state.tx) if (t.date >= from && t.date <= newest && t.amount < 0 && !isNeutral(t.cat) && !rec.has(t.id)) daily.set(t.date, (daily.get(t.date)||0) - t.amount);
-  const pool = []; for (let i = 0; i < span; i++) pool.push(daily.get(addDays(from, i)) || 0);
+  const rec = recurringIds(), daily = new Map(), any = new Set();
+  for (const t of state.tx){
+    if (t.date < from || t.date > newest) continue;
+    any.add(t.date);
+    if (t.amount < 0 && !isNeutral(t.cat) && !rec.has(t.id)) daily.set(t.date, (daily.get(t.date)||0) - t.amount);
+  }
+  // Lücken im Import (14 und mehr Tage ganz ohne Buchung) sind keine 0-€-Tage, sondern fehlende Daten
+  const gap = new Set(); let run = [];
+  for (let i = 0; i <= span; i++){ const d = addDays(from, i); if (i < span && !any.has(d)) run.push(d); else { if (run.length >= 14) run.forEach(x => gap.add(x)); run = []; } }
+  // Nach Wochentag getrennt: ein Samstag wird aus früheren Samstagen gezogen (Wochenenden kosten meist mehr)
+  const pool = [], byWd = [[],[],[],[],[],[],[]];
+  for (let i = 0; i < span; i++){ const d = addDays(from, i); if (gap.has(d)) continue; const v = daily.get(d) || 0; pool.push(v); byWd[pd(d).getDay()].push(v); }
+  if (pool.length < 28) return null;
   // Tage, deren variable Ausgaben noch fehlen: nach der neuesten Bankbuchung bis Monatsende
   const startD = newest >= k + "-01" ? addDays(newest, 1) : k + "-01";
   const rest = startD > endK ? 0 : daysBetween(startD, endK) + 1;
   const p = monthPlan(k), base = p.inc + p.openInc - p.exp - p.openExp;
   let seed = 1234567; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const N = 2000, res = new Float64Array(N);
-  for (let s = 0; s < N; s++){ let v = 0; for (let d = 0; d < rest; d++) v += pool[Math.floor(rnd() * pool.length)]; res[s] = base - v; }
+  // Zu wenige Tage eines Wochentags (unter 8, z. B. wegen Lücken): Topf Werktag bzw. Wochenende, sonst alle Tage
+  const wkd = [1,2,3,4,5].flatMap(i => byWd[i]), wke = [0,6].flatMap(i => byWd[i]);
+  const wds = []; for (let d = 0; d < rest; d++){ const wd = pd(addDays(startD, d)).getDay(), w = byWd[wd], g = wd === 0 || wd === 6 ? wke : wkd; wds.push(w.length >= 8 ? w : g.length >= 8 ? g : pool); }
+  for (let s = 0; s < N; s++){ let v = 0; for (const w of wds) v += w[Math.floor(rnd() * w.length)]; res[s] = base - v; }
   res.sort();
-  const q = x => res[Math.min(N-1, Math.floor(x * N))];
-  return {mid:q(0.5), lo:q(0.1), hi:q(0.9), plus:res.filter(v => v >= 0).length / N, rest, days:span, from, newest, perDay:pool.reduce((a,b) => a+b, 0) / span, base};
+  return {res, rest, days:pool.length, gaps:gap.size, from, newest, perDay:pool.reduce((a,b) => a+b, 0) / pool.length, base};
+}
+// Kennzahlen der simulierten Monatsenden, optional mit einem Testkauf K (verschiebt jeden Lauf um K)
+function fcStats(fc, K = 0){
+  const r = fc.res, N = r.length, q = x => r[Math.min(N-1, Math.floor(x * N))] - K;
+  let plus = 0; for (let i = 0; i < N; i++) if (r[i] - K >= 0) plus++;
+  return {mid:q(0.5), lo:q(0.1), hi:q(0.9), lo5:q(0.05), hi95:q(0.95), plus:plus / N};
 }
 function variablePerDay(k){
   const rec = recurringIds();
@@ -1690,20 +1737,31 @@ function heroCard(b){
   const one = b.type === "month", k = b.anchor, curK = ym(TODAY);
   const live = one && k >= curK;
   let label, value, sub, split, legend, stats;
+  // Datenstand: neueste Bankbuchung (ab 4 Tagen Abstand hervorgehoben, dann sind Zahlen und Prognose unvollständig)
+  const newest = state.demo ? "" : state.tx.reduce((a,t) => t.src === "csv" && t.date > a ? t.date : a, "");
+  const age = newest ? daysBetween(newest, TODAY) : 0;
+  const stand = newest ? `<button type="button" class="stand${age >= 4 ? " old" : ""}" data-act="import" title="Neueste Bankbuchung. Antippen zum Importieren.">Stand ${esc(dShort(newest))}${age >= 4 ? " ↻" : ""}</button>` : "";
   const heroNum = (v, signed) => `<div class="hero-value amt">${v < -0.004 ? "−" : signed && v > 0.004 ? "+" : ""}${esc(n2.format(Math.abs(v)))}<span class="cur">€</span></div>`;
   const stat = (k2, color, v, d) => `<div class="hero-stat"><span class="k"><i style="background:${color}"></i>${k2}</span><span class="v amt">${esc(fmt(v))}</span><span class="d">${d}</span></div>`;
   if (live){
-    const p = monthPlan(k), isCur = k === curK;
+    const p = monthPlan(k), isCur = k === curK, K = isCur && ui.testK > 0 ? ui.testK : 0;
     label = isCur ? `Noch verfügbar im ${mName(k)}` : `Verfügbar im ${prevName(k)}`;
-    value = heroNum(p.available, false);
+    const avail = p.available - K, perDay = p.daysLeft ? avail / p.daysLeft : null;
+    value = heroNum(avail, false) + (isCur ? `<button type="button" class="hero-test${ui.testOpen ? " on" : ""}" data-act="test-buy" aria-expanded="${!!ui.testOpen}">± Testkauf</button>` : "");
     if (!isCur) sub = `Erwartete Einnahmen minus erwartete Fixkosten. Variable Ausgaben kommen noch dazu.`;
-    else if (p.available > 0) sub = `Das sind <strong class="amt">${esc(fmt0(p.perDay))} pro Tag</strong> für die restlichen ${p.daysLeft} Tag${p.daysLeft === 1 ? "" : "e"}.${p.openExp ? " Offene Fixkosten sind schon abgezogen." : ""}`;
-    else sub = `Du liegst <strong class="amt">${esc(fmt(-p.available))}</strong> über deinen Einnahmen.${p.openExp ? " Offene Fixkosten sind eingerechnet." : ""}`;
+    else if (avail > 0) sub = `<strong class="amt">${esc(fmt0(perDay))}/Tag</strong> · noch ${p.daysLeft} Tag${p.daysLeft === 1 ? "" : "e"}`;
+    else sub = `<strong class="amt">${esc(fmt(-avail))}</strong> über deinen Einnahmen`;
+    if (isCur && ui.testOpen) sub += `<div class="test-row"><label for="testK">Testkauf</label><input id="testK" inputmode="decimal" autocomplete="off" placeholder="z. B. 120" value="${esc(ui.testRaw || "")}"><span>€</span><button type="button" class="icon-btn" data-act="test-buy-x" aria-label="Testkauf entfernen">${ic("close","ic sm")}</button></div>`;
     const fc = isCur ? monthForecast(k) : null;
-    if (fc && fc.rest > 0) sub += `<button type="button" class="hero-fc" data-act="fc-info"><span>Prognose Monatsende</span><strong class="amt">${fc.mid >= 0.5 ? "+" : ""}${esc(fmt0(fc.mid))}</strong><span class="amt">meist ${esc(fmt0(fc.lo))} bis ${fc.hi >= 0.5 ? "+" : ""}${esc(fmt0(fc.hi))}</span><span class="fc-p${fc.plus < 0.5 ? " bad" : fc.plus < 0.8 ? " mid" : ""}">${n0.format(fc.plus*100)} % Chance im Plus ›</span></button>`;
-    const total = Math.max(p.inc + p.openInc, p.exp + p.openExp, 1);
-    split = `<i class="s-exp" style="width:${(p.exp/total*100).toFixed(1)}%"></i>${p.openExp ? `<i class="s-open" style="width:${(p.openExp/total*100).toFixed(1)}%"></i>` : ""}${p.available > 0 ? `<i class="s-save" style="flex:1"></i>` : ""}`;
-    legend = `<div class="hero-legend"><span><i style="background:var(--hero-exp)"></i>ausgegeben</span>${p.openExp ? `<span><i style="background:repeating-linear-gradient(135deg,var(--hero-exp) 0 3px,transparent 3px 6px)"></i>Fixkosten offen</span>` : ""}<span><i style="background:var(--hero-save)"></i>verfügbar</span></div>`;
+    if (fc && fc.rest > 0){
+      const st = fcStats(fc, K), sg = v => (v >= 0.5 ? "+" : "") + fmt0(v);
+      const pTxt = st.plus < 0.05 ? "<5 %" : st.plus > 0.95 && st.plus < 1 ? ">95 %" : n0.format(st.plus*100) + " %";
+      // Quantil-Balken: 5–95 % als Linie, 10–90 % als Kapsel, Median als Strich, 0 € als Referenz
+      const a = Math.min(st.lo5, 0), z = Math.max(st.hi95, 0), pad = (z - a) * 0.06 || 50, x0 = a - pad, w = (z + pad) - x0, X = v => ((v - x0) / w * 100).toFixed(2);
+      const bar = `<svg class="fc-bar" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true"><line x1="${X(st.lo5)}" x2="${X(st.hi95)}" y1="7" y2="7" class="fc-whisk"/><rect x="${X(st.lo)}" y="3" width="${Math.max(0.5, X(st.hi) - X(st.lo))}" height="8" rx="4" class="fc-box"/>${st.lo < 0 ? `<rect x="${X(st.lo)}" y="3" width="${Math.max(0, Math.min(X(0), X(st.hi)) - X(st.lo))}" height="8" rx="4" class="fc-neg"/>` : ""}<line x1="${X(0)}" x2="${X(0)}" y1="0" y2="14" class="fc-zero"/><line x1="${X(st.mid)}" x2="${X(st.mid)}" y1="2" y2="12" class="fc-mid${st.mid < 0 ? " neg" : ""}"/></svg>`;
+      sub += `<button type="button" class="hero-fc" data-act="fc-info"><span class="fc-row"><span>Monatsende${K ? " mit Testkauf" : ""}</span><strong class="amt">${esc(sg(st.mid))}</strong><span class="fc-p${st.plus < 0.5 ? " bad" : st.plus < 0.8 ? " mid" : ""}">${pTxt} im Plus ›</span></span>${bar}<span class="fc-row fc-ends amt"><span>${esc(sg(st.lo))}</span><span>80 % der Fälle</span><span>${esc(sg(st.hi))}</span></span></button>`;
+    }
+    split = ""; legend = "";
     let dExp = p.openExp ? `+ <span class="amt">${esc(fmt0(p.openExp))}</span> Fixkosten offen` : "";
     if (isCur && !dExp){
       const pk = ymShift(k,-1), day = today.getDate();
@@ -1738,9 +1796,9 @@ function heroCard(b){
     stats = stat("Einnahmen", "var(--hero-save)", s.inc, dl(s.inc, ps?.inc, true)) + stat("Ausgaben", "var(--hero-exp)", s.exp, dl(s.exp, ps?.exp, false));
   }
   return `<section class="hero span${ui.slide ? " slide-" + ui.slide : ""}" id="hero" aria-label="${esc(label)}">
-    <span class="label">${esc(label)}</span>${value}
+    <div class="hero-top"><span class="label">${esc(label)}</span>${stand}</div><div class="hero-main">${value}</div>
     <div class="hero-sub">${sub}</div>
-    <div class="split" role="img" aria-label="Anteil der Ausgaben an den Einnahmen">${split}</div>${legend}
+    ${split ? `<div class="split" role="img" aria-label="Anteil der Ausgaben an den Einnahmen">${split}</div>` : ""}${legend}
     <div class="hero-stats">${stats}</div>
   </section>`;
 }
@@ -1895,6 +1953,27 @@ function outlier(list){
   const t = best.t;
   return {tone:"warn", mk:"!", act:`data-act="edit-tx" data-id="${esc(t.id)}"`, html:`Ungewöhnlich: <b>${esc(shortName(t.name))}</b> ${A(-t.amount)} am ${esc(dShort(t.date))}. Sonst zahlst du dort meist ${A(best.med)}.`};
 }
+// Kleinvieh: Händler mit vielen kleinen Beträgen in den letzten 30 Tagen (Median ≤ 15 €, mind. 6×, Summe ≥ 2 % der
+// regelmäßigen Einnahmen bzw. ≥ 30 €). Fixkosten, Bargeld und Umbuchungen zählen nicht. Hochgerechnet aufs Jahr.
+function smallHabits(){
+  const newest = state.tx.reduce((a,t) => t.src === "csv" && t.date > a ? t.date : a, ""); if (!newest) return null;
+  const from = addDays(newest, -29), rid = recurringIds(), by = new Map();
+  for (const t of state.tx){
+    if (t.date < from || t.date > newest || t.amount >= 0 || isNeutral(t.cat) || t.cat === "Bargeld" || rid.has(t.id)) continue;
+    const k = normKey(t.name); if (k.length < 2) continue; if (!by.has(k)) by.set(k, []); by.get(k).push(t);
+  }
+  const reg = detectRecurring().filter(r => r.active && r.sign > 0).reduce((a,r) => a + r.monthly, 0), min = reg > 0 ? Math.max(30, reg * 0.02) : 30;
+  let best = null;
+  for (const l of by.values()){
+    if (l.length < 6) continue;
+    const amts = l.map(t => -t.amount), sum = amts.reduce((a,b) => a+b, 0);
+    if (median(amts) > 15 || sum < min) continue;
+    if (!best || sum > best.sum) best = {l, sum};
+  }
+  if (!best) return null;
+  const t0 = best.l[best.l.length-1];
+  return {tone:"info", mk:"∑", act:`data-act="filter-name" data-name="${esc(t0.name)}"`, html:`Kleinvieh: <b>${best.l.length}× ${esc(shortName(t0.name))}</b> in 30 Tagen, im Schnitt ${A(best.sum / best.l.length)}. Das sind ${A(best.sum)} im Monat, rund ${A0(best.sum * 12)} im Jahr.`};
+}
 function insightsList(b){
   const out = []; let bk = null;
   const list = txIn(b), pb = prevBounds(b);
@@ -1917,6 +1996,7 @@ function insightsList(b){
   if (over.length) out.push({tone:"crit", mk:"!", act:`data-tab-go="budgets"`, html:`${over.length === 1 ? `Budget <b>${esc(catName(over[0].id))}</b> ist` : `<b>${over.length} Budgets</b> sind`} im ${esc(mName(k))} überschritten.`});
   const rec = detectRecurring().filter(r => r.active && r.sign < 0);
   const odd = outlier(list); if (odd) out.unshift(odd);
+  const sm = smallHabits(); if (sm) out.push(sm);
   const unc = list.filter(t => t.amount < 0 && t.cat === "Sonstiges"), uncSum = unc.reduce((a,t) => a - t.amount, 0), allExp = sums(list).exp;
   if (unc.length >= 3 && allExp > 0 && uncSum / allExp >= 0.05) out.push({tone:"warn", mk:"?", act:`data-act="filter-cat" data-c="Sonstiges"`, html:`<b>${unc.length} Ausgaben (${A(uncSum)})</b> haben keine Kategorie. Antippen und zuordnen; mit „künftig immer“ merkt sich die App den Empfänger.`});
   const shared = rec.find(r => r.share);
@@ -2685,11 +2765,13 @@ function recurAmtSheet(key){
 }
 function fcSheet(){
   const k = ym(TODAY), fc = monthForecast(k); if (!fc) return;
+  const K = ui.testK > 0 ? ui.testK : 0, st = fcStats(fc, K);
   openSheet(`${sheetHead("So entsteht die Prognose")}
     <div class="stack" style="gap:var(--s-3);font-size:var(--fs-sm)">
     <p><strong>Fix eingerechnet:</strong> Buchungen im ${esc(mName(k))}, noch offene Fixkosten und erwartete regelmäßige Einnahmen (mit ihrem aktuellen Betrag). Zusammen <span class="amt">${esc(fmtS(fc.base))}</span>.</p>
-    <p><strong>Simuliert:</strong> deine variablen Ausgaben für die ${fc.rest} Tage bis Monatsende, für die noch keine Bankbuchungen da sind. Dafür zieht die App 2.000-mal zufällig Tage aus deinen echten Tagesausgaben vom ${esc(dDE(fc.from))} bis ${esc(dDE(fc.newest))} (${fc.days} Tage, im Schnitt <span class="amt">${esc(fmt(fc.perDay))}</span> pro Tag, Fixkosten nicht mitgezählt). So stecken auch deine teuren und deine sparsamen Tage drin.</p>
-    <p><strong>Ergebnis:</strong> in der Mitte <span class="amt">${esc(fmtS(fc.mid))}</span>. In 8 von 10 Simulationen liegt das Monatsende zwischen <span class="amt">${esc(fmt0(fc.lo))}</span> und <span class="amt">${esc(fmt0(fc.hi))}</span>. In ${n0.format(fc.plus*100)} % der Simulationen bleibst du im Plus.</p>
+    <p><strong>Simuliert:</strong> deine variablen Ausgaben für die ${fc.rest} Tage bis Monatsende, für die noch keine Bankbuchungen da sind. Dafür zieht die App 2.000-mal zufällig Tage aus deinen echten Tagesausgaben vom ${esc(dDE(fc.from))} bis ${esc(dDE(fc.newest))}, getrennt nach Wochentag: ein Samstag kommt aus früheren Samstagen, bei zu wenigen Tagen aus allen Wochenend- bzw. Werktagen (${fc.days} Tage${fc.gaps ? `, ${fc.gaps} Tage Importlücke ausgelassen` : ""}, im Schnitt <span class="amt">${esc(fmt(fc.perDay))}</span> pro Tag, Fixkosten nicht mitgezählt). So stecken auch deine teuren und deine sparsamen Tage drin.</p>
+    <p><strong>Ergebnis:</strong> in der Mitte <span class="amt">${esc(fmtS(st.mid))}</span>. In 8 von 10 Simulationen liegt das Monatsende zwischen <span class="amt">${esc(fmt0(st.lo))}</span> und <span class="amt">${esc(fmt0(st.hi))}</span>. In ${n0.format(st.plus*100)} % der Simulationen bleibst du im Plus.${K ? ` Ein Testkauf von <span class="amt">${esc(fmt(K))}</span> ist schon abgezogen.` : ""}</p>
+    <p><strong>Der Balken:</strong> Kapsel = 80 % der Fälle, dünne Linie = 90 %, heller Strich = Mitte, senkrechte Linie = 0 €. Was links der Null liegt, ist rot.</p>
     <p class="note">Nicht enthalten: einmalige Einnahmen, die noch nicht gebucht sind, und Ausgaben, die es in den letzten 90 Tagen nicht gab. Je aktueller der Import, desto genauer.</p></div>`);
 }
 function anchorSheet(){
@@ -3149,6 +3231,8 @@ document.addEventListener("click", e => {
     case "filter-ins-exp": drill({ins:"exp"}); break;
     case "recur-amt": recurAmtSheet(el.dataset.k); break;
     case "fc-info": fcSheet(); break;
+    case "test-buy": ui.testOpen = !ui.testOpen; if (!ui.testOpen){ ui.testK = 0; ui.testRaw = ""; } redrawHero(true); break;
+    case "test-buy-x": ui.testOpen = false; ui.testK = 0; ui.testRaw = ""; redrawHero(false); break;
     case "edit-tx": { const t = state.tx.find(x => x.id === el.dataset.id); if (t) txSheet(t); break; }
     case "sel-tx": { const id = el.dataset.id; if (ui.sel.has(id)) ui.sel.delete(id); else ui.sel.add(id); const keep = scrollY; render(); scrollTo({top:keep}); break; }
     case "del-tx": deleteTx([el.dataset.id]); break;
@@ -3332,6 +3416,13 @@ function applyTheme(){
 })();
 if (location.protocol === "file:" || /[?&]test\b/.test(location.search)) window.__hb = {state, ui, parseAmount, detect, rowToTx, autoCat, detectRecurring, monthPlan, render, bounds};
 
+function redrawHero(focus){
+  const h = $("#hero"); if (!h) return render();
+  const pos = focus && document.activeElement && document.activeElement.id === "testK" ? document.activeElement.selectionStart : null;
+  h.outerHTML = heroCard(bounds());
+  const i = $("#testK"); if (i && focus){ i.focus(); if (pos != null) try { i.setSelectionRange(pos, pos); } catch(e){} }
+}
+document.addEventListener("input", e => { if (e.target.id !== "testK") return; ui.testRaw = e.target.value; const v = parseAmount(e.target.value); ui.testK = v && v > 0 ? v : 0; redrawHero(true); });
 // Dateien, die über „Teilen → Haushaltsbuch“ ankommen: der Service Worker legt sie im Cache "hb-share" ab
 async function takeShared(){
   if (!IS_APP || !/[?&]share\b/.test(location.search)) return;
