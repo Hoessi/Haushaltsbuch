@@ -705,6 +705,22 @@ kbd{font-family:var(--font-body);font-size:12px;border:1px solid var(--line-stro
 .scan-box{display:flex;flex-direction:column;gap:6px}
 .scan-msg{margin:0;font-size:var(--fs-sm);color:var(--fg-2)}
 .scan-msg.err{color:var(--neg,#b42318)}
+/* Beleg & Versicherung */
+.att-btns{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-2)}
+.att-btns[hidden]{display:none}
+.att{display:flex;gap:var(--s-3);align-items:center;padding:var(--s-2);border:1px solid var(--line);border-radius:12px;background:var(--bg-2,transparent)}
+.att[hidden]{display:none}
+.att img{width:64px;height:64px;object-fit:cover;border-radius:8px;flex:none}
+.att-doc{width:64px;height:64px;border-radius:8px;flex:none;display:grid;place-items:center;font-weight:700;font-size:13px;background:var(--line);color:var(--fg-2)}
+.att-info{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:var(--fs-sm)}
+.att-info strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-info>span{color:var(--fg-3);font-size:var(--fs-xs)}
+.att-act{display:flex;gap:var(--s-2);margin-top:4px}
+.ins-box{border:1px solid var(--line);border-radius:12px;padding:var(--s-2) var(--s-3)}
+.ins-box summary{cursor:pointer;font-weight:600;font-size:var(--fs-sm);min-height:32px;display:flex;align-items:center}
+.ins-box .form{margin-top:var(--s-2)}
+.ins-box .note{margin:var(--s-2) 0 0;font-size:var(--fs-xs)}
+.tx .clip{font-size:12px;margin-left:4px;color:var(--fg-3)}
 
 </style>
 </head>
@@ -1123,6 +1139,9 @@ function autoCat(t){
     if (!c.inc && !c.neutral && t.amount > 0 && c.n !== "Sparen & Anlage") continue;
     if (c.kw.some(k => kwHit(hay,k))) return c.n === "Sparen & Anlage" ? savingsCat(t) : c.n;
   }
+  // Gutschrift eines Händlers (Retoure, Storno, Erstattung): zur Ausgabe-Kategorie, dort mindert sie die Ausgaben statt als Einnahme zu zählen
+  if (t.amount > 0 && /gutschrift|retour|r(ü|ue)ckerstatt|erstattung|storno|refund|r(ü|ue)ckzahlung|r(ü|ue)ckvergütung/.test(hay))
+    for (const c of BUILTIN) if (!c.inc && !c.neutral && c.n !== "Sparen & Anlage" && catMap.has(c.n) && c.kw.some(k => kwHit(hay,k))) return c.n;
   if (t.bankCat && catMap.has(t.bankCat)){
     if (t.bankCat === "Sparen & Anlage") return savingsCat(t);
     const c = cat(t.bankCat);
@@ -1149,7 +1168,13 @@ const lsGet = k => { try { return localStorage.getItem(k); } catch(e){ return nu
 const lsSet = (k,v) => { try { localStorage.setItem(k,v); } catch(e){} };
 const idb = {
   conn:null,
-  open(){ return this.conn || (this.conn = new Promise((res,rej) => { const r = indexedDB.open("haushaltsbuch",1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); })); },
+  // Version 2: eigener Speicher "files" für Belege (Fotos, PDFs) zu Buchungen
+  open(){ return this.conn || (this.conn = new Promise((res,rej) => { const r = indexedDB.open("haushaltsbuch",2); r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv"); if (!d.objectStoreNames.contains("files")) d.createObjectStore("files"); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); })); },
+  async op(store, mode, fn){ const d = await this.open(); return new Promise((res,rej) => { const tr = d.transaction(store, mode), q = fn(tr.objectStore(store)); tr.oncomplete = () => res(q && q.result); tr.onerror = () => rej(tr.error); }); },
+  fileGet(id){ return this.op("files", "readonly", s => s.get(id)); },
+  filePut(id, v){ return this.op("files", "readwrite", s => { s.put(v, id); }); },
+  fileDel(id){ return this.op("files", "readwrite", s => { s.delete(id); }); },
+  fileKeys(){ return this.op("files", "readonly", s => s.getAllKeys()); },
   async get(k){ const d = await this.open(); return new Promise((res,rej) => { const q = d.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); },
   async set(k,v){ const d = await this.open(); return new Promise((res,rej) => { const tr = d.transaction("kv","readwrite"); tr.objectStore("kv").put(v,k); tr.oncomplete = () => res(); tr.onerror = () => rej(tr.error); }); },
 };
@@ -1279,10 +1304,27 @@ function prevBounds(b){
 }
 const inB = (t,b) => t.date >= b.start && t.date <= b.end;
 const txIn = b => state.tx.filter(t => inB(t,b));
+// Einnahmen = Buchungen in Einnahme-Kategorien (Rückbuchungen mindern sie). Gutschriften in Ausgabe-Kategorien
+// (Erstattung, Retoure) mindern die Ausgaben statt als Einnahme zu zählen. So passen Summen, Kategorien und Prozente zusammen.
 function sums(list){
-  let inc = 0, exp = 0;
-  for (const t of list){ if (isNeutral(t.cat)) continue; if (t.amount > 0) inc += t.amount; else exp -= t.amount; }
-  return {inc, exp, bal:inc-exp};
+  let inc = 0, exp = 0, save = 0;
+  for (const t of list){
+    const c = cat(t.cat); if (c.type === "neutral") continue;
+    if (c.type === "in") inc += t.amount; else { exp -= t.amount; if (c.g === "Sparen") save -= t.amount; }
+  }
+  inc = Math.max(0, inc);
+  return {inc, exp, save, bal:inc-exp};
+}
+// Monate, die der Import vollständig abdeckt (erste bis letzte Bankbuchung), neueste zuerst; für Durchschnittswerte
+function fullMonths(n, before){
+  const d = state.tx.filter(t => t.src === "csv").map(t => t.date).sort();
+  if (!d.length) return [];
+  const first = d[0], last = d[d.length-1], out = [];
+  for (let k = ymShift(before || ym(TODAY), -1); out.length < n && k >= first.slice(0,7); k = ymShift(k,-1)){
+    // Toleranz: erste Buchung bis zum 5., letzte ab dem 25. (nicht jeder Tag hat Umsätze)
+    if (first <= k + "-05" && last >= k + "-25") out.push(k);
+  }
+  return out;
 }
 function expByCat(list){
   const by = new Map();
@@ -1554,7 +1596,8 @@ function scale(v){
 }
 const tipRow = (label, val, color) => `<div class="row"><span>${color ? `<i style="background:${color}"></i>` : ""}${esc(label)}</span><span class="num">${esc(val)}</span></div>`;
 const prevName = k => mName(k) + (k.slice(0,4) !== ym(TODAY).slice(0,4) ? " " + k.slice(0,4) : "");
-const ratePct = x => x.inc > 0 ? x.bal / x.inc * 100 : null;
+// Sparquote: Anteil der Einnahmen, der nicht verbraucht wurde. Überweisungen aufs Sparkonto/Depot zählen als gespart.
+const ratePct = x => x.inc > 0 ? (x.bal + (x.save || 0)) / x.inc * 100 : null;
 // Vergleichszeitraum; im laufenden Monat nur bis zum selben Tag, sonst hinkt der Vergleich
 const isRunning = b => b.type === "month" && b.anchor === ym(TODAY);
 const prevTx = (b, pb) => isRunning(b) ? txIn(pb).filter(t => +t.date.slice(8,10) <= today.getDate()) : txIn(pb);
@@ -1591,9 +1634,9 @@ function heroCard(b){
     const pl = pb ? (b.type === "month" ? "Im " + prevName(pb.anchor) : "In der Vorperiode") : "";
     label = one ? `Saldo ${prevName(k)}` : `Saldo ${b.label}`;
     value = heroNum(s.bal, true);
-    const r = ratePct(s), pr = ps ? ratePct(ps) : null;
+    const rest = x => x.inc > 0 ? x.bal / x.inc * 100 : null, r = rest(s), pr = ps ? rest(ps) : null;
     if (s.inc <= 0) sub = s.exp ? `Keine Einnahmen in diesem Zeitraum.` : `Keine Buchungen in diesem Zeitraum.`;
-    else if (s.bal >= 0) sub = `Du hast <strong>${n0.format(r)} %</strong> deiner Einnahmen behalten.${pr != null ? ` ${pl} waren es ${n0.format(pr)} %.` : ""}`;
+    else if (s.bal >= 0) sub = `Von <span class="amt">${esc(fmt0(s.inc))}</span> Einnahmen sind <strong>${n0.format(r)} %</strong> übrig.${pr != null ? ` ${pl} waren es ${n0.format(pr)} %.` : ""}`;
     else sub = `Du hast <strong class="amt">${esc(fmt(-s.bal))}</strong> mehr ausgegeben als eingenommen.${pr != null && pr >= 0 ? ` ${pl} blieben ${n0.format(pr)} % übrig.` : ""}`;
     const total = Math.max(s.inc, s.exp, 1);
     split = `<i class="s-exp" style="width:${(s.exp/total*100).toFixed(1)}%"></i>${s.bal > 0 ? `<i class="s-save" style="flex:1"></i>` : ""}`;
@@ -1630,15 +1673,15 @@ function kpiTile(id, b){
       const r = ratePct(cur), pr = prev ? ratePct(prev) : null;
       const ring = `<svg class="ring" viewBox="0 0 44 44" aria-hidden="true"><circle class="track" cx="22" cy="22" r="18" fill="none" stroke-width="5"/><circle class="fill" cx="22" cy="22" r="18" fill="none" stroke-width="5" pathLength="100" stroke-dasharray="${Math.max(0, Math.min(100, r || 0)).toFixed(1)} 100" transform="rotate(-90 22 22)"/></svg>`;
       const d = r == null ? (b.type === "month" && k === curK ? "Noch keine Einnahmen in diesem Monat" : "Keine Einnahmen im Zeitraum")
-        : pr != null && pr > -100 && Math.abs(r - pr) < 100 ? `<span class="${r >= pr ? "delta-good" : "delta-bad"}">${r >= pr ? "▲" : "▼"} ${n0.format(Math.abs(r - pr))} Prozentpunkte</span> ${esc(pLabel)}` : "Anteil der Einnahmen, der übrig bleibt";
+        : pr != null && pr > -100 && Math.abs(r - pr) < 100 ? `<span class="${r >= pr ? "delta-good" : "delta-bad"}">${r >= pr ? "▲" : "▼"} ${n0.format(Math.abs(r - pr))} Prozentpunkte</span> ${esc(pLabel)}` : "Übrig plus aufs Sparkonto, in % der Einnahmen";
       return tile({l:"Sparquote", v: r == null ? "–" : `${n0.format(r)} %`, vcls: r != null && r < 0 ? "neg" : "", d, ring});
     }
     case "tightest": {
       const rows = budgetRows(k);
       if (!rows.length) return tile({l:"Budgets", v:"–", d:"Noch keine Budgets. Antippen zum Festlegen.", act:`data-tab-go="budgets"`});
       const r = rows[0], cls = r.ratio > 1 ? "crit" : r.ratio >= 0.9 ? "warn" : "";
-      return tile({l:catName(r.id), v:`${n0.format(r.ratio*100)} %`, cls, act:`data-act="filter-cat" data-c="${esc(r.id)}"`,
-        d: r.left < 0 ? `▲ <span class="amt">${esc(fmt0(-r.left))}</span> über dem Budget` : `noch <span class="amt">${esc(fmt(r.left))}</span> bis zum Budget`});
+      return tile({l:"Budget " + catName(r.id), v:`${n0.format(r.ratio*100)} %`, cls, act:`data-act="filter-cat" data-c="${esc(r.id)}"`,
+        d: `<span class="amt">${esc(fmt0(r.spent))}</span> von <span class="amt">${esc(fmt0(r.budget))}</span> Budget` + (r.left < 0 ? `, <span class="delta-bad">▲ ${esc(fmt0(-r.left))} drüber</span>` : `, noch <span class="amt">${esc(fmt0(r.left))}</span>`)});
     }
     case "fixed": {
       const rec = detectRecurring().filter(r => r.active && r.sign < 0);
@@ -1683,7 +1726,7 @@ function budgetMeter(r, k){
   return `<button class="cat-row" type="button" data-act="filter-cat" data-c="${esc(r.id)}">${avatar(r.id)}
     <span class="cat-name">${esc(catName(r.id))}</span><span class="cat-val">${A(r.spent)}</span>
     <span class="track">${pace}<span class="bar${over ? " over" : near ? " near" : ""}" style="width:${(r.spent/max*100).toFixed(1)}%"></span>${over ? `<span class="budget-tick" style="left:calc(${(r.budget/max*100).toFixed(1)}% - 1px)"></span>` : ""}</span>
-    <span class="cat-meta"><span>${n0.format(r.ratio*100)} % von ${A0(r.budget)}</span>${status}</span></button>`;
+    <span class="cat-meta"><span>${n0.format(r.ratio*100)} % des Budgets von ${A0(r.budget)}</span>${status}</span></button>`;
 }
 function wBudgets(b){
   const k = planMonth(b), rows = budgetRows(k);
@@ -1768,10 +1811,16 @@ function insightsList(b){
   if (changedR) out.push({tone: changedR.change > 0 ? "warn" : "good", mk:"€", act:`data-tab-go="fixkosten"`, html:`<b>${esc(changedR.name)}</b> kostet jetzt ${A(changedR.amount)} statt ${A(changedR.prevAmount)}.`});
   if (rec.length){
     const fixed = rec.reduce((a,r) => a + r.monthly, 0);
-    const ms = [1,2,3].map(i => ymShift(ym(TODAY),-i)).filter(m => state.tx.some(t => ym(t.date) === m));
+    // Bezug: durchschnittliche Einnahmen der letzten vollständig importierten Monate (angebrochene Monate würden den Anteil verfälschen)
+    const ms = fullMonths(3);
     const incAvg = ms.length ? ms.reduce((a,m) => a + sums(state.tx.filter(t => ym(t.date) === m)).inc, 0) / ms.length : 0;
-    out.push({tone:"info", mk:"↻", act:`data-tab-go="fixkosten"`, html:`Fixkosten & Abos: <b>${A(fixed)}</b> pro Monat${incAvg > 0 ? `, das sind ${n0.format(fixed/incAvg*100)} % deiner Einnahmen` : ""}.`});
+    out.push({tone:"info", mk:"↻", act:`data-tab-go="fixkosten"`, html:`Fixkosten & Abos: <b>${A(fixed)}</b> pro Monat${incAvg > 0 ? `, das sind ${n0.format(fixed/incAvg*100)} % von durchschnittlich ${A0(incAvg)} Einnahmen (${ms.length === 1 ? "1 Monat" : ms.length + " Monate"})` : ""}.`});
   }
+  // Daten veraltet: an den nächsten Import erinnern (mit dem schnellsten Weg)
+  const lastBank = state.demo ? "" : state.tx.reduce((a,t) => t.src === "csv" && t.date > a ? t.date : a, "");
+  if (lastBank && daysBetween(lastBank, TODAY) > 10) out.unshift({tone:"info", mk:"⤒", act:`data-act="import"`, html:`Neueste Bankbuchung vom <b>${esc(dDE(lastBank))}</b>. ${IS_APP ? "Neue Umsätze: in der Banking-App als CSV exportieren und über <b>Teilen → Haushaltsbuch</b> schicken, oder hier tippen und die Datei wählen." : "Hier tippen und die neue CSV wählen."}`});
+  const ins = ATT_OK ? state.tx.filter(insOpen) : [];
+  if (ins.length) out.unshift({tone:"warn", mk:"✚", act:`data-act="filter-ins"`, html:`<b>${ins.length === 1 ? "1 Arztrechnung" : ins.length + " Arztrechnungen"}</b> mit Beleg noch nicht bei der Versicherung eingereicht (${A(ins.reduce((a,t) => a - t.amount, 0))}). Antippen, Beleg teilen, Datum eintragen.`});
   const big = list.filter(t => t.amount < 0 && !isNeutral(t.cat)).sort((a,b) => a.amount - b.amount)[0];
   if (big) out.push({tone:"info", mk:"◆", act:`data-act="edit-tx" data-id="${esc(big.id)}"`, html:`Größte Ausgabe: <b>${esc(big.name || "Ohne Empfänger")}</b>, ${A(-big.amount)} am ${esc(dShort(big.date))}.`});
   if (store.kind !== "db" && !state.demo && state.tx.length){
@@ -2015,7 +2064,7 @@ function viewDash(){
 function txFiltered(){
   const b = bounds(), f = ui.f, q = f.q.trim().toLowerCase();
   return state.tx.filter(t =>
-    (f.day ? t.date === f.day : inB(t,b))
+    (f.ins ? insOpen(t) : f.day ? t.date === f.day : inB(t,b))
     && (!f.cat || t.cat === f.cat)
     && (!f.dir || (f.dir === "in" ? t.amount > 0 : t.amount < 0))
     && (!f.name || (t.name||"").trim().toLowerCase() === f.name.toLowerCase())
@@ -2035,7 +2084,7 @@ function txGroups(list, opts){
 function txRow(t, opts = {}){
   const sel = ui.sel.has(t.id), sm = opts.select;
   const sub = [t.note ? "Notiz: " + t.note : "", t.purpose].filter(Boolean).join(" · ");
-  const tags = (t.src === "manual" ? (t.fp ? '<span class="tx-tag" title="Eigener Eintrag, mit der Bankbuchung abgeglichen">abgeglichen</span>' : '<span class="tx-tag">manuell</span>') : "") + (t.src === "demo" ? '<span class="tx-tag">Beispiel</span>' : "") + (t.note ? '<span class="tx-tag">Notiz</span>' : "");
+  const tags = (t.src === "manual" ? (t.fp ? '<span class="tx-tag" title="Eigener Eintrag, mit der Bankbuchung abgeglichen">abgeglichen</span>' : '<span class="tx-tag">manuell</span>') : "") + (t.src === "demo" ? '<span class="tx-tag">Beispiel</span>' : "") + (t.note ? '<span class="tx-tag">Notiz</span>' : "") + (t.att ? '<span class="tx-tag">Beleg</span>' : "") + (t.ins && t.ins.sub ? '<span class="tx-tag">eingereicht</span>' : "");
   return `<div class="swipe" data-id="${esc(t.id)}"><div class="swipe-act" aria-hidden="true">${ic("trash")}<span>Löschen</span></div>
     <div class="tx${sel ? " sel" : ""}" data-act="${sm ? "sel-tx" : "edit-tx"}" data-id="${esc(t.id)}">
     ${sm ? `<span class="avatar check${sel ? " on" : ""}" role="checkbox" aria-checked="${sel}" aria-label="Auswählen">${sel ? ic("check") : ""}</span>` : avatar(t.cat)}
@@ -2052,6 +2101,7 @@ function viewTx(){
   if (f.day) active.push(["day", dLong(f.day)]);
   if (f.name) active.push(["name", f.name]);
   if (f.batch) active.push(["batch", "Aus diesem Import"]);
+  if (f.ins) active.push(["ins", "Nicht bei der Versicherung eingereicht"]);
   // Häufigste Kategorien im Zeitraum als Schnellfilter
   const cnt = new Map(); for (const t of state.tx) if (inB(t,b)) cnt.set(t.cat, (cnt.get(t.cat)||0) + 1);
   const topCats = [...cnt].sort((a,b) => b[1]-a[1]).slice(0,5).map(([c]) => c);
@@ -2179,9 +2229,9 @@ function viewMore(){
         ${item("wallet", "Kontostand", a ? `heute <span class="amt">${esc(fmt(bal))}</span>${a.src === "csv" ? " · aus dem Import" : ""}` : "eintragen für Verlauf und Prognose", `data-act="anchor"`)}
       </div></section>
       <section class="panel"><span class="label">Daten</span><div class="rows">
-        ${item("upload", "Kontoauszug importieren", "CSV aus dem Online-Banking. Vorhandenes und deine Einträge bleiben erhalten", `data-act="import"`)}
+        ${item("upload", "Kontoauszug importieren", IS_APP ? "Am schnellsten: in der Banking-App die CSV exportieren und mit „Teilen → Haushaltsbuch“ schicken. Doppelte werden erkannt" : "CSV aus dem Online-Banking. Vorhandenes und deine Einträge bleiben erhalten", `data-act="import"`)}
         ${li ? item("undo", "Letzten Import rückgängig machen", `${esc(dDE(li.date))} · ${li.n} Buchung${li.n === 1 ? "" : "en"}${li.k ? ` · ${li.k} abgeglichen` : ""}`, `data-act="undo-import" data-b="${esc(li.batch)}"`) : ""}
-        ${item("download", "Sicherung speichern", `Alles in einer Datei. Letzte Sicherung: ${state.lastBackup ? esc(dDE(state.lastBackup.slice(0,10))) : "noch keine"}`, `data-act="backup"${real ? "" : " disabled"}`)}
+        ${item("download", "Sicherung speichern", `Alles in einer Datei${ATT_OK ? " (ohne Belegfotos)" : ""}. Letzte Sicherung: ${state.lastBackup ? esc(dDE(state.lastBackup.slice(0,10))) : "noch keine"}`, `data-act="backup"${real ? "" : " disabled"}`)}
         ${item("upload", "Sicherung laden", "Ersetzt alle aktuellen Daten", `data-act="restore"`)}
         ${item("list", "Buchungen als CSV", "Für Excel oder Numbers", `data-act="export-csv"${real ? "" : " disabled"}`)}
       </div>
@@ -2238,14 +2288,18 @@ function frequentCats(type, n){
   return [...list, fb];
 }
 
-function txSheet(t){
+function txSheet(t, opts){
   const isNew = !t;
   const tx = t || {id:null, date:TODAY, amount:0, name:"", purpose:"", cat:"", note:""};
   let dir = tx.amount > 0 ? 1 : -1, catSel = tx.cat || "", catTouched = !isNew, showAll = false;
   const names = knownNames();
   const box = openSheet(`<form id="txForm" class="stack" style="gap:var(--s-4)" novalidate>
     ${sheetHead(isNew ? "Buchung erfassen" : "Buchung bearbeiten")}
-    ${isNew && SCAN_OK ? `<div class="scan-box"><button type="button" class="btn block" id="eScan">${ic("camera","ic sm")} Beleg scannen</button><input type="file" id="eScanIn" accept="image/*" hidden><p class="scan-msg" id="eScanMsg" role="status" hidden></p></div>` : ""}
+    ${ATT_OK ? `<div class="scan-box">
+      <div class="att-btns" id="eAttPick"><button type="button" class="btn" id="eCam">${ic("camera","ic sm")} ${isNew && SCAN_OK ? "Beleg fotografieren" : "Foto vom Beleg"}</button><button type="button" class="btn ghost" id="ePick">Bild oder PDF</button></div>
+      <input type="file" id="eCamIn" accept="image/*" capture="environment" hidden><input type="file" id="ePickIn" accept="image/*,application/pdf" hidden>
+      <div class="att" id="eAtt" hidden></div>
+      <p class="scan-msg" id="eScanMsg" role="status" hidden></p></div>` : ""}
     <div class="seg" role="radiogroup" aria-label="Art">
       <label><input type="radio" name="dir" value="out" ${dir < 0 ? "checked" : ""}><span>Ausgabe</span></label>
       <label><input type="radio" name="dir" value="in" ${dir > 0 ? "checked" : ""}><span>Einnahme</span></label>
@@ -2260,6 +2314,10 @@ function txSheet(t){
       <div class="field"><label for="eNote">Notiz</label><input id="eNote" value="${esc(tx.note||"")}" placeholder="optional"></div>
       ${!isNew && tx.purpose ? `<div class="field full"><label for="ePurp">Verwendungszweck</label><input id="ePurp" value="${esc(tx.purpose)}"></div>` : ""}
     </div>
+    ${ATT_OK ? `<details class="ins-box" id="eIns"${tx.ins || isHealth(tx.cat) ? " open" : ""}><summary>Versicherung (Arztrechnung einreichen)</summary>
+      <div class="form"><div class="field"><label for="eInsSub">Eingereicht am</label><input type="date" id="eInsSub" value="${esc(tx.ins && tx.ins.sub || "")}"><div class="quick-dates"><button type="button" class="chip" id="eInsToday">Heute</button></div></div>
+      <div class="field"><label for="eInsRef">Erstattet (€)</label><input id="eInsRef" inputmode="decimal" autocomplete="off" placeholder="optional" value="${tx.ins && tx.ins.ref ? n2.format(tx.ins.ref).replace(/\./g,"") : ""}"></div></div>
+      <p class="note">Mit Beleg: oben „Teilen“ antippen und die App deiner Versicherung wählen.</p></details>` : ""}
     <label class="check" id="ruleBox" hidden><input type="checkbox" id="eRule"> <span id="ruleText"></span></label>
     <p class="err" id="eErr" hidden></p>
     <button class="btn primary block" type="submit">Speichern</button>
@@ -2317,37 +2375,67 @@ function txSheet(t){
   nameIn.addEventListener("input", () => { if (!catTouched) catSel = guess(); drawCats(); ruleSync(); sugSync(); });
   amtIn.addEventListener("input", sugSync);
   let scanned = false, scanDue = "";
-  if ($("#eScan", box)){
-    const fin = $("#eScanIn", box), msg = $("#eScanMsg", box), btn = $("#eScan", box);
-    const say = (t, err) => { msg.textContent = t; msg.hidden = !t; msg.classList.toggle("err", !!err); };
-    btn.addEventListener("click", () => fin.click());
-    fin.addEventListener("change", async () => {
-      const file = fin.files[0]; fin.value = ""; if (!file) return;
-      btn.disabled = true; say("Beleg wird gelesen … Das Bild bleibt auf diesem Gerät.");
-      try {
-        const f = await scanReceipt(file, p => say(scanStatus(p)));
-        if (!box.isConnected) return;
-        const v = x => x && x.v != null && x.v !== "" ? x.v : null, unsure = [];
-        const amt = v(f.total), d = v(f.date), m = v(f.merchant);
-        if (amt == null && !d && !m){ say("Auf dem Foto wurde nichts erkannt. Versuch es mit mehr Licht und dem Beleg formatfüllend, oder trag die Buchung von Hand ein.", true); return; }
-        const want = f.refund && f.refund.v ? 1 : -1;
-        if (want !== dir){ const r = $(`input[name="dir"][value="${want > 0 ? "in" : "out"}"]`, box); r.checked = true; r.dispatchEvent(new Event("change")); }
-        if (amt != null){ amtIn.value = n2.format(Math.abs(amt)).replace(/\./g,""); if (f.total.sure < 0.6) unsure.push("Betrag"); }
-        if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)){ $("#eDate", box).value = d; if (f.date.sure < 0.6) unsure.push("Datum"); }
-        if (m){ nameIn.value = String(m).slice(0, 60); if (f.merchant.sure < 0.6) unsure.push("Name"); }
-        const c = v(f.category), cid = c && (catMap.has(c) ? c : ([...catMap.values()].find(x => x.n === c) || {}).id);
-        if (cid && cat(cid).type === (dir > 0 ? "in" : "out")){ catSel = cid; catTouched = true; } else if (!catTouched) catSel = guess();
-        const note = [v(f.invoiceNo) && "Rechnung " + v(f.invoiceNo), /^\d{4}-\d\d-\d\d$/.test(v(f.dueDate) || "") && "fällig " + dDE(v(f.dueDate)), v(f.payment) === "bar" && "bar bezahlt"].filter(Boolean).join(", ");
-        if (note && !$("#eNote", box).value) $("#eNote", box).value = note.slice(0, 120);
-        const due = v(f.dueDate), payd = v(f.payment);
-        scanDue = /^\d{4}-\d\d-\d\d$/.test(due || "") ? due : (v(f.kind) === "rechnung" && payd !== "bar" && payd !== "karte" ? "+30" : "");
-        drawCats(); ruleSync(); sugSync(); scanned = true;
-        const warn = v(f.warning);
-        say((unsure.length ? `Erkannt. Bitte prüfen: ${unsure.join(", ")}.` : "Erkannt. Bitte kurz prüfen und speichern.") + (warn ? " " + warn : ""));
-      } catch (e){
-        say(navigator.onLine === false ? "Die Belegerkennung wird beim ersten Mal einmalig geladen (ca. 5 MB). Bitte mit Internet erneut versuchen." : "Der Beleg konnte nicht gelesen werden. Bitte von Hand eintragen.", true);
-      } finally { btn.disabled = false; }
-    });
+  let att = tx.att ? {...tx.att} : null, attBlob = null, attDirty = false, attUrl = "";
+  const msg = $("#eScanMsg", box);
+  const say = (t, err) => { if (!msg) return; msg.textContent = t; msg.hidden = !t; msg.classList.toggle("err", !!err); };
+  const drawAtt = async () => {
+    const el = $("#eAtt", box); if (!el) return;
+    $("#eAttPick", box).hidden = !!att; el.hidden = !att;
+    if (attUrl){ URL.revokeObjectURL(attUrl); attUrl = ""; }
+    if (!att) return;
+    if (!attBlob){ try { const v = await idb.fileGet(att.id); attBlob = v && v.blob; } catch(e){} }
+    if (!box.isConnected) return;
+    const img = attBlob && /^image\//.test(att.type);
+    if (img) attUrl = URL.createObjectURL(attBlob);
+    el.innerHTML = `${img ? `<img src="${attUrl}" alt="Beleg">` : `<span class="att-doc" aria-hidden="true">PDF</span>`}<div class="att-info"><strong>${esc(att.name || "Beleg")}</strong><span>${attBlob ? (attBlob.size < 1048576 ? n0.format(Math.max(1, attBlob.size/1024)) + " KB" : n2.format(attBlob.size/1048576) + " MB") : "Datei nicht gefunden"}</span>
+      <div class="att-act"><button type="button" class="btn small" id="eAttShare">Teilen</button><button type="button" class="btn small ghost" id="eAttDel">Entfernen</button></div></div>`;
+    $("#eAttShare", el).addEventListener("click", () => attBlob && shareBlob(attBlob, att, {date:$("#eDate", box).value, name:nameIn.value}));
+    $("#eAttDel", el).addEventListener("click", () => { att = null; attBlob = null; attDirty = true; drawAtt(); say(""); });
+  };
+  const scanFile = async (file) => {
+    say("Beleg wird gelesen … Das Bild bleibt auf diesem Gerät.");
+    try {
+      const f = await scanReceipt(file, p => say(scanStatus(p)));
+      if (!box.isConnected) return;
+      const v = x => x && x.v != null && x.v !== "" ? x.v : null, unsure = [];
+      const amt = v(f.total), d = v(f.date), m = v(f.merchant);
+      if (amt == null && !d && !m){ say("Auf dem Foto wurde nichts erkannt. Versuch es mit mehr Licht und dem Beleg formatfüllend, oder trag die Buchung von Hand ein.", true); return; }
+      const want = f.refund && f.refund.v ? 1 : -1;
+      if (want !== dir){ const r = $(`input[name="dir"][value="${want > 0 ? "in" : "out"}"]`, box); r.checked = true; r.dispatchEvent(new Event("change")); }
+      if (amt != null){ amtIn.value = n2.format(Math.abs(amt)).replace(/\./g,""); if (f.total.sure < 0.6) unsure.push("Betrag"); }
+      if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)){ $("#eDate", box).value = d; if (f.date.sure < 0.6) unsure.push("Datum"); }
+      if (m){ nameIn.value = String(m).slice(0, 60); if (f.merchant.sure < 0.6) unsure.push("Name"); }
+      const c = v(f.category), cid = c && (catMap.has(c) ? c : ([...catMap.values()].find(x => x.n === c) || {}).id);
+      if (cid && cat(cid).type === (dir > 0 ? "in" : "out")){ catSel = cid; catTouched = true; } else if (!catTouched) catSel = guess();
+      const note = [v(f.invoiceNo) && "Rechnung " + v(f.invoiceNo), /^\d{4}-\d\d-\d\d$/.test(v(f.dueDate) || "") && "fällig " + dDE(v(f.dueDate)), v(f.payment) === "bar" && "bar bezahlt"].filter(Boolean).join(", ");
+      if (note && !$("#eNote", box).value) $("#eNote", box).value = note.slice(0, 120);
+      const due = v(f.dueDate), payd = v(f.payment);
+      scanDue = /^\d{4}-\d\d-\d\d$/.test(due || "") ? due : (v(f.kind) === "rechnung" && payd !== "bar" && payd !== "karte" ? "+30" : "");
+      drawCats(); ruleSync(); sugSync(); scanned = true;
+      const warn = v(f.warning);
+      say((unsure.length ? `Erkannt. Bitte prüfen: ${unsure.join(", ")}.` : "Erkannt. Bitte kurz prüfen und speichern.") + (warn ? " " + warn : ""));
+    } catch (e){
+      say(navigator.onLine === false ? "Die Belegerkennung wird beim ersten Mal einmalig geladen (ca. 5 MB). Bitte mit Internet erneut versuchen." : "Der Beleg konnte nicht gelesen werden. Bitte von Hand eintragen.", true);
+    }
+  };
+  const takeFile = async (file) => {
+    if (!file) return;
+    const pdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+    if (!pdf && !/^image\//.test(file.type || "")){ say("Bitte ein Foto oder eine PDF-Datei wählen.", true); return; }
+    attBlob = pdf ? file : await shrinkImage(file);
+    att = {id:uid("f"), type:attBlob.type || (pdf ? "application/pdf" : "image/jpeg"), name:(file.name && !/^image\.\w+$|^\d+\.\w+$/.test(file.name) ? file.name : (pdf ? "Beleg.pdf" : "Beleg-Foto.jpg")).slice(0,80)};
+    attDirty = true; drawAtt();
+    if (pdf){ say("PDF angehängt. Betrag und Datum bitte eintragen."); return; }
+    if (isNew && SCAN_OK && !scanned){ $$("#eCam,#ePick", box).forEach(b => b.disabled = true); try { await scanFile(file); } finally { $$("#eCam,#ePick", box).forEach(b => b.disabled = false); } }
+    else say("Foto angehängt.");
+  };
+  if ($("#eCam", box)){
+    $("#eCam", box).addEventListener("click", () => $("#eCamIn", box).click());
+    $("#ePick", box).addEventListener("click", () => $("#ePickIn", box).click());
+    for (const id of ["#eCamIn", "#ePickIn"]) $(id, box).addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; takeFile(f); });
+    $("#eInsToday", box).addEventListener("click", () => { $("#eInsSub", box).value = TODAY; });
+    drawAtt();
+    if (opts && opts.file) setTimeout(() => takeFile(opts.file), 0);
   }
   const save = (again) => {
     const amt = parseAmount(amtIn.value), date = $("#eDate", box).value, name = nameIn.value.trim(), err = $("#eErr", box);
@@ -2363,6 +2451,16 @@ function txSheet(t){
     Object.assign(rec, {date, amount:r2(Math.abs(amt)*dir), name, cat:catSel || fallback(), note:$("#eNote", box).value.trim(), manualCat:true});
     if ($("#ePurp", box)) rec.purpose = $("#ePurp", box).value.trim(); else if (isNew) rec.purpose = "";
     if (!rec.note) delete rec.note;
+    if (attDirty){
+      const old = isNew ? null : tx.att;
+      if (old && (!att || old.id !== att.id)) idb.fileDel(old.id).catch(() => {});
+      if (att && attBlob && (!old || old.id !== att.id)) idb.filePut(att.id, {blob:attBlob, type:att.type, name:att.name}).catch(() => toast("Der Beleg konnte nicht gespeichert werden (Speicher voll?)."));
+      if (att) rec.att = att; else delete rec.att;
+    }
+    if ($("#eInsSub", box)){
+      const sub = $("#eInsSub", box).value, ref = parseAmount($("#eInsRef", box).value);
+      if (sub || ref) rec.ins = {sub:sub || "", ref:ref ? r2(Math.abs(ref)) : 0}; else delete rec.ins;
+    }
     if (isNew && scanned){ rec.scan = true; const due = scanDue === "+30" ? addDays(date, 30) : scanDue; if (due && due > date) rec.due = due; }
     months.add(ym(date));
     let ruled = 0;
@@ -2520,6 +2618,41 @@ function layoutSheet(){
 
 /* ---------- Belegerkennung (nur App; Modul wird erst beim ersten Scan geladen) ---------- */
 const SCAN_OK = IS_APP && /^https?:$/.test(location.protocol);
+// Belege (Foto/PDF) zu Buchungen: nur in der App, gespeichert in IndexedDB auf dem Gerät
+const ATT_OK = IS_APP && !!window.indexedDB;
+const isHealth = id => /gesund|arzt|ärzt|medizin|apothek|therap|zahn/i.test(catName(id || ""));
+const insOpen = t => t.att && t.amount < 0 && isHealth(t.cat) && !(t.ins && t.ins.sub);
+// Fotos verkleinern (max. 1800 px, JPEG): spart Speicher, Texterkennung bleibt gut lesbar
+async function shrinkImage(file, max = 1800){
+  try {
+    const bmp = await createImageBitmap(file), k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    if (k === 1 && file.size < 1.5e6) return file;
+    const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height); bmp.close && bmp.close();
+    return await new Promise(r => c.toBlob(b => r(b || file), "image/jpeg", 0.85));
+  } catch(e){ return file; }
+}
+// Beleg über das Teilen-Menü des Handys weitergeben (z. B. an die App der Versicherung); sonst als Datei speichern
+async function shareBlob(blob, att, info){
+  const ext = /pdf/.test(att.type) ? "pdf" : /png/.test(att.type) ? "png" : "jpg";
+  const name = `Beleg-${info.date || TODAY}${info.name ? "-" + slug(info.name).slice(0,30) : ""}.${ext}`;
+  const file = new File([blob], name, {type:att.type || blob.type});
+  if (navigator.canShare && navigator.canShare({files:[file]})){
+    try { await navigator.share({files:[file], title:name}); return; }
+    catch(e){ if (e && e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast("Beleg als Datei gespeichert. Du findest ihn unter Downloads und kannst ihn dort in der App deiner Versicherung hochladen.");
+}
+// Belege ohne Buchung (z. B. nach Löschen) aufräumen
+async function cleanFiles(){
+  if (!ATT_OK || store.kind !== "idb" || state.demo) return;
+  try {
+    const used = new Set(state.tx.filter(t => t.att).map(t => t.att.id));
+    for (const k of await idb.fileKeys()) if (!used.has(k)) await idb.fileDel(k);
+  } catch(e){}
+}
 let scanLib = null;
 function loadScanner(){
   if (window.HBKI) return Promise.resolve(window.HBKI);
@@ -2705,9 +2838,11 @@ function doImport(){
   ui.f = {q:"", cat:"", dir:"", day:"", name:"", batch:n ? batch : ""};
   ui.tab = "buchungen"; ui.sel.clear();
   closeSheet($("#impSheet")); render(); setHash();
-  const msg = [n ? `${n} Buchung${n === 1 ? "" : "en"} importiert.` : "", links.length ? `${links.length} eigene${links.length === 1 ? "r Eintrag" : " Einträge"} mit der Bank abgeglichen.` : "",
+  const skip = imp.dups + (imp.opt.likely ? 0 : imp.likely.length);
+  const msg = [n ? `${n} neue Buchung${n === 1 ? "" : "en"} importiert${skip ? `, ${skip} schon vorhanden` : ""}.` : "", links.length ? `${links.length} eigene${links.length === 1 ? "r Eintrag" : " Einträge"} mit der Bank abgeglichen.` : "",
     own.length ? `Überweisungen an ${own.map(x => (state.tx.find(t => (t.name||"").trim().toLowerCase() === x) || {name:x}).name).join(", ")} gelten als Umbuchung auf ein eigenes Konto (Regel unter Budgets).` : ""].filter(Boolean).join(" ");
-  toast(msg, [{label:"Rückgängig", fn:() => undoImport(batch)}]);
+  const src = imp.src; imp = null;
+  toast(msg, [{label:"Rückgängig", fn:() => undoImport(batch)}, ...(src ? [{label:"Spalten prüfen", fn:() => { undoImport(batch); handleFile(src, {ask:true}); }}] : [])]);
 }
 // Import zurücknehmen: neue Buchungen entfernen, Abgleiche lösen, Regeln und Kontostand des Imports zurücksetzen
 function undoImport(batch){
@@ -2734,7 +2869,7 @@ function undoImport(batch){
   changed(); saveTx([...months]); markDirty([], true); render();
   toast("Import zurückgenommen: " + [removed.length ? `${removed.length} Buchung${removed.length === 1 ? "" : "en"} entfernt` : "", unlinked ? `${unlinked} Abgleich${unlinked === 1 ? "" : "e"} gelöst` : ""].filter(Boolean).join(", ") + ".");
 }
-async function handleFile(file){
+async function handleFile(file, opts = {}){
   if (!file) return;
   // Ohne accept-Filter (Android graut CSV aus Banking-Apps sonst teils aus): Inhalt prüfen statt Dateityp
   if (file.size > 30e6 || /^(image|video|audio)\//.test(file.type)){ toast("Das ist keine CSV-Datei. Wähle den Umsatz-Export deiner Bank (CSV) oder eine Sicherung (JSON)."); return; }
@@ -2753,8 +2888,14 @@ async function handleFile(file){
     // Eine früher von dir angepasste Spaltenzuordnung für denselben Export wieder verwenden
     const saved = state.impMaps[sigHead];
     const m = {text:-1, saldo:-1, mandate:-1, bid:-1, ...det.m, ...(saved && !det.headerless ? saved : {})};
-    imp = {file:file.name, rows, hi:det.hi, head:det.head, m, sigHead, headerless:!!det.headerless, opt:{match:true, likely:false, gone:false}, shown:new Set(Object.keys(m).filter(k => m[k] >= 0))};
+    imp = {src:file, file:file.name || "Bank-Export.csv", rows, hi:det.hi, head:det.head, m, sigHead, headerless:!!det.headerless, opt:{match:true, likely:false, gone:false}, shown:new Set(Object.keys(m).filter(k => m[k] >= 0))};
     renderImport();
+    // Bekannter Export (Spalten erkannt oder schon einmal zugeordnet): direkt importieren, ohne Dialog. Rückgängig geht über die Meldung.
+    const p = imp.parsed;
+    if (!opts.ask && p.length && p.some(t => t.amount < 0) && (saved || !det.headerless)){
+      if (!imp.fresh.length && !imp.matches.length){ imp = null; toast(`Keine neuen Buchungen: alle ${p.length} sind schon im Haushaltsbuch.`); return; }
+      doImport(); return;
+    }
     lastFocus = document.activeElement; sheetPush(); $("#impSheet").hidden = false; $("#impGo").focus();
   } catch(e){ console.error(e); toast("Die Datei konnte nicht gelesen werden."); }
 }
@@ -2821,7 +2962,7 @@ function toast(text, buttons){
 /* ---------- Ereignisse ---------- */
 function go(tab){ ui.tab = tab; ui.selMode = false; ui.sel.clear(); render(); setHash(); window.scrollTo({top:0}); }
 function setHash(){ try { history.replaceState(null, "", "#"+ui.tab); } catch(e){} }
-function drill(f){ ui.f = {q:"", cat:"", dir:"", day:"", name:"", batch:"", ...f}; ui.limit = 80; go("buchungen"); }
+function drill(f){ ui.f = {q:"", cat:"", dir:"", day:"", name:"", batch:"", ins:"", ...f}; ui.limit = 80; go("buchungen"); }
 function step(d){
   const b = bounds(); if (b.type === "all") return false;
   const ms = monthsWithData(), maxK = ms.length && ms[ms.length-1] > ym(TODAY) ? ms[ms.length-1] : ym(TODAY), minK = ms.length ? ms[0] : ym(TODAY);
@@ -2853,7 +2994,8 @@ document.addEventListener("click", e => {
     case "fdir": ui.f.dir = el.dataset.v; if (!el.dataset.v) ui.f.cat = ""; ui.limit = 80; render(); break;
     case "fcat": ui.f.cat = ui.f.cat === el.dataset.c ? "" : el.dataset.c; ui.limit = 80; render(); break;
     case "unfilter": ui.f[el.dataset.k] = ""; render(); break;
-    case "unfilter-all": ui.f = {q:"", cat:"", dir:"", day:"", name:"", batch:""}; render(); break;
+    case "unfilter-all": ui.f = {q:"", cat:"", dir:"", day:"", name:"", batch:"", ins:""}; render(); break;
+    case "filter-ins": drill({ins:"open"}); break;
     case "edit-tx": { const t = state.tx.find(x => x.id === el.dataset.id); if (t) txSheet(t); break; }
     case "sel-tx": { const id = el.dataset.id; if (ui.sel.has(id)) ui.sel.delete(id); else ui.sel.add(id); const keep = scrollY; render(); scrollTo({top:keep}); break; }
     case "del-tx": deleteTx([el.dataset.id]); break;
@@ -3023,7 +3165,11 @@ function applyTheme(){
     indexCats(); changed();
     if (state.demo) state.tx = makeDemo();
     ui.range.anchor = null; render();
+    takeShared();
+    setTimeout(cleanFiles, 5000);
   });
+  // Datei über „Öffnen mit“ (File Handling), falls der Browser das unterstützt
+  if (IS_APP && "launchQueue" in window) try { launchQueue.setConsumer(p => { if (p.files && p.files.length) Promise.all(p.files.map(h => h.getFile())).then(fs => Promise.resolve(store.ready).then(() => routeFiles(fs))).catch(() => {}); }); } catch(e){}
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch(e){}
   // Beim Verlassen oder Wegwischen der App sofort speichern statt erst nach der kurzen Wartezeit
   const flushNow = () => { if (store.dirtySettings || store.dirtyMonths.size){ clearTimeout(store.timer); flush(); } };
@@ -3032,6 +3178,26 @@ function applyTheme(){
   if (IS_APP && "serviceWorker" in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
 if (location.protocol === "file:" || /[?&]test\b/.test(location.search)) window.__hb = {state, ui, parseAmount, detect, rowToTx, autoCat, detectRecurring, monthPlan, render, bounds};
+
+// Dateien, die über „Teilen → Haushaltsbuch“ ankommen: der Service Worker legt sie im Cache "hb-share" ab
+async function takeShared(){
+  if (!IS_APP || !/[?&]share\b/.test(location.search)) return;
+  try { history.replaceState(null, "", location.pathname + location.hash); } catch(e){}
+  if (!window.caches){ toast("Teilen wird von diesem Browser nicht unterstützt."); return; }
+  try {
+    const c = await caches.open("hb-share"), keys = await c.keys(), files = [];
+    for (const k of keys){ const r = await c.match(k); if (r){ const b = await r.blob(); files.push(new File([b], decodeURIComponent(r.headers.get("x-name") || "Datei"), {type:b.type || r.headers.get("content-type") || ""})); } await c.delete(k); }
+    if (!files.length){ toast("Die geteilte Datei ist nicht angekommen. Bitte noch einmal teilen."); return; }
+    routeFiles(files);
+  } catch(e){ toast("Die geteilte Datei konnte nicht gelesen werden."); }
+}
+// Bankexport/Sicherung → Import; Foto/PDF → neue Buchung mit Beleg (Foto wird gelesen)
+function routeFiles(files){
+  const isDoc = f => /^image\//.test(f.type) || f.type === "application/pdf" || /\.(pdf|jpe?g|png|heic|webp)$/i.test(f.name || "");
+  const data = files.find(f => !isDoc(f));
+  if (data){ handleFile(data); return; }
+  if (ATT_OK) txSheet(null, {file:files[0]});
+}
 
 addEventListener("popstate", () => {
   // eigener Rücksprung nach dem Schließen: ein inzwischen neu geöffneter Dialog bleibt offen
