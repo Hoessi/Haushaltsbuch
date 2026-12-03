@@ -560,7 +560,7 @@ button.insight:hover{background:var(--surface-3)}
 .row-item{position:relative}
 .row-item + .row-item::before{content:"";position:absolute;left:var(--s-2);right:var(--s-2);top:0;border-top:1px solid var(--line)}
 button.row-item:hover,.row-item:has(.row-btn:hover){background:var(--surface-2)}
-.row-item.has-x{grid-template-columns:40px minmax(0,1fr) auto auto}
+.row-item.has-x{grid-template-columns:40px minmax(0,1fr) auto auto auto}
 .row-main{min-width:0;display:flex;flex-direction:column;gap:1px}
 .row-title{font-weight:500;line-height:1.3;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .row-detail{font-weight:400;color:var(--fg-2)}
@@ -1126,7 +1126,11 @@ function catOptions(sel, type){
     by.get(c.g).push(c);
   }
   const order = [...GROUPS, ...[...by.keys()].filter(g=>!GROUPS.includes(g))];
-  return order.filter(g=>by.has(g)).map(g => `<optgroup label="${esc(g)}">${by.get(g).map(c=>`<option value="${esc(c.id)}"${c.id===sel?" selected":""}>${esc(c.n)}</option>`).join("")}</optgroup>`).join("");
+  const opt = c => `<option value="${esc(c.id)}"${c.id===sel?" selected":""}>${esc(c.n)}</option>`;
+  // Bei Einnahmen: Rückzahlung einer Ausgabe (Freund zahlt Auslage zurück, Anteil am Abo, Erstattung) mindert diese Ausgabe
+  const back = type === "in" ? state.cats.filter(c => c.type === "out" && !c.hidden && c.id !== sel) : [];
+  return order.filter(g=>by.has(g)).map(g => `<optgroup label="${esc(g)}">${by.get(g).map(opt).join("")}</optgroup>`).join("")
+    + (back.length ? `<optgroup label="Rückzahlung für … (mindert die Ausgaben)">${back.map(opt).join("")}</optgroup>` : "");
 }
 // Geld, das vom Depot oder Sparkonto zurückkommt, ist kein Einkommen, sondern eine Umbuchung
 const savingsCat = t => t.amount > 0 && catMap.has("Umbuchung") ? "Umbuchung" : "Sparen & Anlage";
@@ -1139,6 +1143,8 @@ function autoCat(t){
     if (!c.inc && !c.neutral && t.amount > 0 && c.n !== "Sparen & Anlage") continue;
     if (c.kw.some(k => kwHit(hay,k))) return c.n === "Sparen & Anlage" ? savingsCat(t) : c.n;
   }
+  // Geld von einer Versicherung (Leistung, Erstattung) gehört zu Versicherungen und mindert dort die Kosten
+  if (t.amount > 0 && catMap.has("Versicherungen")){ const v = BUILTIN.find(c => c.n === "Versicherungen"); if (v && v.kw.some(k => kwHit(hay,k)) && !/gehalt|lohn|bezug/.test(hay)) return "Versicherungen"; }
   // Gutschrift eines Händlers (Retoure, Storno, Erstattung): zur Ausgabe-Kategorie, dort mindert sie die Ausgaben statt als Einnahme zu zählen
   if (t.amount > 0 && /gutschrift|retour|r(ü|ue)ckerstatt|erstattung|storno|refund|r(ü|ue)ckzahlung|r(ü|ue)ckvergütung/.test(hay))
     for (const c of BUILTIN) if (!c.inc && !c.neutral && c.n !== "Sparen & Anlage" && catMap.has(c.n) && c.kw.some(k => kwHit(hay,k))) return c.n;
@@ -1155,7 +1161,7 @@ const DEFAULT_BUDGETS = {"Lebensmittel":400,"Essen gehen":150,"Shopping":120,"Fr
 const WIDGET_IDS = ["kpis","budgets","burn","insights","upcoming","cashflow","categories","balance","recent","calendar","merchants","biggest"];
 const KPI_IDS = ["rate","tightest","fixed","forecast","perday","inc","exp"];
 const DEFAULT_LAYOUT = {order:[...WIDGET_IDS], hidden:["merchants","biggest"], kpis:["rate","tightest","fixed","forecast"], cf:12};
-const state = { tx:[], rules:[], budgets:{...DEFAULT_BUDGETS}, cats:defaultCats(), layout:clone(DEFAULT_LAYOUT), anchor:null, recurOff:[], lastBackup:null, gone:[], lastImport:null, impMaps:{}, demo:true };
+const state = { tx:[], rules:[], budgets:{...DEFAULT_BUDGETS}, cats:defaultCats(), layout:clone(DEFAULT_LAYOUT), anchor:null, recurOff:[], recurAmt:{}, lastBackup:null, gone:[], lastImport:null, impMaps:{}, demo:true };
 const ui = { tab:"uebersicht", range:{type:"month", anchor:null}, f:{q:"", cat:"", dir:"", day:"", name:"", batch:""}, limit:80, sel:new Set(), selMode:false, privacy:false };
 const TABS = [["uebersicht","Übersicht","overview"],["buchungen","Buchungen","list"],["fixkosten","Fixkosten","repeat"],["budgets","Budgets","target"],["mehr","Mehr","more"]];
 let recurCache = null;
@@ -1178,7 +1184,7 @@ const idb = {
   async get(k){ const d = await this.open(); return new Promise((res,rej) => { const q = d.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); },
   async set(k,v){ const d = await this.open(); return new Promise((res,rej) => { const tr = d.transaction("kv","readwrite"); tr.objectStore("kv").put(v,k); tr.oncomplete = () => res(); tr.onerror = () => rej(tr.error); }); },
 };
-const settingsObj = () => ({rules:state.rules, budgets:state.budgets, cats:state.cats, layout:state.layout, anchor:state.anchor, recurOff:state.recurOff, lastBackup:state.lastBackup, gone:state.gone, lastImport:state.lastImport, impMaps:state.impMaps});
+const settingsObj = () => ({rules:state.rules, budgets:state.budgets, cats:state.cats, layout:state.layout, anchor:state.anchor, recurOff:state.recurOff, recurAmt:state.recurAmt, lastBackup:state.lastBackup, gone:state.gone, lastImport:state.lastImport, impMaps:state.impMaps});
 function applySettings(v){
   if (!v || typeof v !== "object") return;
   if (Array.isArray(v.rules)) state.rules = v.rules;
@@ -1195,6 +1201,7 @@ function applySettings(v){
   }
   if (v.anchor && v.anchor.date) state.anchor = v.anchor;
   if (Array.isArray(v.recurOff)) state.recurOff = v.recurOff;
+  if (v.recurAmt && typeof v.recurAmt === "object") state.recurAmt = v.recurAmt;
   if (v.lastBackup) state.lastBackup = v.lastBackup;
   if (Array.isArray(v.gone)) state.gone = v.gone.filter(x => typeof x === "string").slice(-2000);
   if (v.lastImport && v.lastImport.batch) state.lastImport = v.lastImport;
@@ -1349,6 +1356,8 @@ function detectRecurring(){
   const groups = new Map();
   for (const t of state.tx){
     if (isNeutral(t.cat) || t.cat === "Bargeld") continue;
+    // Rückzahlungen (Gutschrift in einer Ausgabe-Kategorie) sind keine eigene Einnahme; sie werden beim Abo verrechnet
+    if (t.amount > 0 && cat(t.cat).type === "out") continue;
     const nk = normKey(t.name); if (nk.length < 2) continue;
     // Lastschriften mit Mandat: ein Mandat ist ein Vertrag (z. B. mehrere Polizzen derselben Versicherung)
     const k = nk + (t.mid ? "#" + t.mid.toLowerCase() : "") + (t.amount < 0 ? "|-" : "|+");
@@ -1405,8 +1414,10 @@ function detectRecurring(){
     const change = pa.length === 2 && Math.abs(pa[0] - pa[1]) < 0.01 && Math.abs(amount - prevAmount) >= 0.01 ? r2(amount - prevAmount) : 0;
     const active = monthsBetween(ym(last.date), refK) <= per;
     if (!active && core.length < 3) return false;
-    out.push({key, name:last.name, cat:last.cat, sign:last.amount < 0 ? -1 : 1, amount, prevAmount, change,
-      monthly:amount/per, every, per, last:last.date, next:addMonthsKeepDay(last.date, per), active, items:series});
+    // Von dir geänderter erwarteter Betrag (z. B. Förderung halbiert) gilt für Prognose und Plan
+    const custom = state.recurAmt[key] > 0 ? state.recurAmt[key] : null, amt = custom || amount;
+    out.push({key, name:last.name, cat:last.cat, sign:last.amount < 0 ? -1 : 1, amount:amt, detected:amount, custom:!!custom, prevAmount, change: custom ? 0 : change,
+      monthly:amt/per, every, per, last:last.date, next:addMonthsKeepDay(last.date, per), active, items:series});
     return true;
   };
   for (const [k, items] of groups){
@@ -1435,9 +1446,53 @@ function detectRecurring(){
       if (w) r.detail = w.replace(/[.\-]+$/, "");
     }
   }
+  shareDetect(out);
   out.sort((a,b) => b.monthly - a.monthly);
   return recurCache = out;
 }
+// Geteilte Abos: Wer dir regelmäßig einen Bruchteil eines Abos überweist (1/2 … 1/8, auch für mehrere Monate auf einmal),
+// zahlt vermutlich seinen Anteil. Daraus: Personenzahl, dein Eigenanteil, Vorschlag zum Verrechnen. Nur Beträge, keine Namen im Code.
+function shareDetect(rec){
+  const since = addDays(TODAY, -200), subs = rec.filter(r => r.sign < 0 && r.active && r.amount >= 3);
+  if (!subs.length) return;
+  const byPayer = new Map();
+  for (const t of state.tx){
+    if (t.amount <= 0 || t.date < since || !t.name) continue;
+    const c = cat(t.cat);
+    if (!(c.type === "out" || c.id === "Sonstige Einnahmen")) continue;
+    let best = null;
+    for (const r of subs){
+      if (c.type === "out" && t.cat !== r.cat) continue;
+      if (normKey(t.name) === normKey(r.name)) continue;
+      for (const k of [2,3,4,5,6,7,8]) for (const m of [1,2,3,6,12]){
+        const want = m * r.amount / k, err = Math.abs(t.amount - want);
+        if (err <= Math.max(0.06, want * 0.02) && (!best || err + (t.cat === r.cat ? 0 : 0.01) < best.err)) best = {r, k, m, err};
+      }
+    }
+    if (!best) continue;
+    const nk = normKey(t.name); if (!byPayer.has(nk)) byPayer.set(nk, []);
+    byPayer.get(nk).push({t, ...best});
+  }
+  for (const hits of byPayer.values()){
+    // pro Person das Abo, zu dem die meisten Zahlungen passen
+    const cnt = new Map(); for (const h of hits) cnt.set(h.r, (cnt.get(h.r)||0) + 1);
+    const r = [...cnt].sort((a,b) => b[1]-a[1])[0][0], mine = hits.filter(h => h.r === r);
+    const linked = mine.every(h => h.t.cat === r.cat);
+    if (mine.length < 2 && !linked) continue;
+    const kk = new Map(); for (const h of mine) kk.set(h.k, (kk.get(h.k)||0) + 1);
+    const k = [...kk].sort((a,b) => b[1]-a[1] || a[0]-b[0])[0][0];
+    const last = mine.map(h => h.t).sort((a,b) => a.date.localeCompare(b.date)).pop();
+    (r.share || (r.share = {payers:[]})).payers.push({name:last.name, k, per:r.amount / k, linked, n:mine.length});
+  }
+  for (const r of subs) if (r.share){
+    const s = r.share, ks = s.payers.map(p => p.k);
+    s.k = Math.max(s.payers.length + 1, ...ks);
+    s.back = s.payers.filter(p => p.linked).reduce((a,p) => a + p.per, 0);
+    s.own = r.amount - s.payers.reduce((a,p) => a + p.per, 0);
+    r.ownMonthly = (r.amount - s.back) / r.per;
+  }
+}
+const ownMonthly = r => r.ownMonthly != null ? r.ownMonthly : r.monthly;
 function recurStatus(r, k){
   const paid = r.items.filter(t => ym(t.date) === k);
   if (paid.length) return {state:"paid", date:paid[paid.length-1].date, amount:Math.abs(paid[paid.length-1].amount)};
@@ -1686,7 +1741,7 @@ function kpiTile(id, b){
     case "fixed": {
       const rec = detectRecurring().filter(r => r.active && r.sign < 0);
       if (!rec.length) return tile({l:"Fixkosten & Abos", v:"–", d:"Werden erkannt, sobald zwei Monate Buchungen vorliegen.", act:`data-tab-go="fixkosten"`});
-      const sum = rec.reduce((a,r) => a + r.monthly, 0), open = rec.filter(r => recurStatus(r, k).state === "open").length;
+      const sum = rec.reduce((a,r) => a + ownMonthly(r), 0), open = rec.filter(r => recurStatus(r, k).state === "open").length;
       return tile({l:"Fixkosten & Abos", v:A(sum), d:`${rec.length} Posten pro Monat${k >= curK ? ` · ${open} noch offen` : ""}`, act:`data-tab-go="fixkosten"`});
     }
     case "forecast": {
@@ -1807,10 +1862,12 @@ function insightsList(b){
   const over = budgetRows(k).filter(r => r.left < 0);
   if (over.length) out.push({tone:"crit", mk:"!", act:`data-tab-go="budgets"`, html:`${over.length === 1 ? `Budget <b>${esc(catName(over[0].id))}</b> ist` : `<b>${over.length} Budgets</b> sind`} im ${esc(mName(k))} überschritten.`});
   const rec = detectRecurring().filter(r => r.active && r.sign < 0);
+  for (const r of rec) for (const p of (r.share ? r.share.payers : []).filter(p => !p.linked).slice(0, 2))
+    out.unshift({tone:"info", mk:"⇄", act:`data-act="share-link" data-n="${esc(p.name)}" data-c="${esc(r.cat)}"`, html:`<b>${esc(shortName(p.name))}</b> überweist dir ${p.n}× ${A(p.per)}. Das passt zum Anteil an <b>${esc(shortName(r.name))}</b> (${A(r.amount)} geteilt durch ${p.k}). Antippen: als Rückzahlung verrechnen statt als Einnahme zählen.`});
   const changedR = rec.filter(r => r.change && r.sign < 0 && daysBetween(r.last, TODAY) <= 62).sort((a,b) => Math.abs(b.change) - Math.abs(a.change))[0];
   if (changedR) out.push({tone: changedR.change > 0 ? "warn" : "good", mk:"€", act:`data-tab-go="fixkosten"`, html:`<b>${esc(changedR.name)}</b> kostet jetzt ${A(changedR.amount)} statt ${A(changedR.prevAmount)}.`});
   if (rec.length){
-    const fixed = rec.reduce((a,r) => a + r.monthly, 0);
+    const fixed = rec.reduce((a,r) => a + ownMonthly(r), 0);
     // Bezug: durchschnittliche Einnahmen der letzten vollständig importierten Monate (angebrochene Monate würden den Anteil verfälschen)
     const ms = fullMonths(3);
     const incAvg = ms.length ? ms.reduce((a,m) => a + sums(state.tx.filter(t => ym(t.date) === m)).inc, 0) / ms.length : 0;
@@ -1819,6 +1876,8 @@ function insightsList(b){
   // Daten veraltet: an den nächsten Import erinnern (mit dem schnellsten Weg)
   const lastBank = state.demo ? "" : state.tx.reduce((a,t) => t.src === "csv" && t.date > a ? t.date : a, "");
   if (lastBank && daysBetween(lastBank, TODAY) > 10) out.unshift({tone:"info", mk:"⤒", act:`data-act="import"`, html:`Neueste Bankbuchung vom <b>${esc(dDE(lastBank))}</b>. ${IS_APP ? "Neue Umsätze: in der Banking-App als CSV exportieren und über <b>Teilen → Haushaltsbuch</b> schicken, oder hier tippen und die Datei wählen." : "Hier tippen und die neue CSV wählen."}`});
+  const insExp = state.tx.filter(t => t.ins && t.ins.exp > 0 && !(t.ins.ref > 0));
+  if (insExp.length) out.unshift({tone:"good", mk:"↩", act:`data-act="filter-ins-exp"`, html:`Erwartete Erstattungen: <b>${A(insExp.reduce((a,t) => a + t.ins.exp, 0))}</b> aus ${insExp.length === 1 ? "1 Rechnung" : insExp.length + " Rechnungen"}. Wenn das Geld da ist, trag es bei der Rechnung als erhalten ein.`});
   const ins = ATT_OK ? state.tx.filter(insOpen) : [];
   if (ins.length) out.unshift({tone:"warn", mk:"✚", act:`data-act="filter-ins"`, html:`<b>${ins.length === 1 ? "1 Arztrechnung" : ins.length + " Arztrechnungen"}</b> mit Beleg noch nicht bei der Versicherung eingereicht (${A(ins.reduce((a,t) => a - t.amount, 0))}). Antippen, Beleg teilen, Datum eintragen.`});
   const big = list.filter(t => t.amount < 0 && !isNeutral(t.cat)).sort((a,b) => a.amount - b.amount)[0];
@@ -1910,11 +1969,14 @@ function wBalance(b){
 /* ---------- Listen ---------- */
 function recurItem(o, opts = {}){
   const r = o.r, st = o.st;
-  const sub = st ? (st.state === "paid" ? "bezahlt am " + dShort(st.date) : "erwartet am " + dShort(st.date)) : `${r.every} · ${r.active ? "nächste " + dShort(r.next) : "zuletzt " + dShort(r.last)}`;
+  const sub = (st ? (st.state === "paid" ? "bezahlt am " + dShort(st.date) : "erwartet am " + dShort(st.date)) : `${r.every} · ${r.active ? "nächste " + dShort(r.next) : "zuletzt " + dShort(r.last)}`)
+    + (r.custom ? " · Betrag von dir angepasst" : "")
+    + (r.share ? ` · vermutlich für ${r.share.k} Personen (je ${fmt(r.amount / r.share.k)}), ${r.share.payers.length === 1 ? "1 Person zahlt" : r.share.payers.length + " Personen zahlen"} dir ihren Anteil, du trägst ≈ ${fmt(Math.max(0, r.share.own))}${r.share.payers.some(p => !p.linked) ? " (noch nicht verrechnet, siehe Hinweise)" : ""}` : "");
   const chg = r.change ? ` <span class="pill ${r.change * r.sign < 0 ? "warn" : "good"}">${r.change > 0 ? "▲" : "▼"} ${A(Math.abs(r.change))}</span>` : "";
   const amt = st ? st.amount : r.amount;
   return `<div class="row-item${opts.x ? " has-x" : ""}"><button class="row-btn" data-act="filter-name" data-name="${esc(r.name)}">${avatar(r.cat)}<span class="row-main"><span class="row-title" title="${esc(r.name)}">${esc(shortName(r.name))}${r.detail ? ` <span class="row-detail">· ${esc(r.detail)}</span>` : ""}</span><span class="row-sub">${esc(sub)}${chg}</span></span>
     <span class="row-amt">${r.sign < 0 ? A(-amt) : `<span class="pos">${AS(amt)}</span>`}${opts.monthly && r.per !== 1 ? `<small>${A(r.monthly)} / Monat</small>` : ""}</span></button>
+    ${opts.x ? `<button class="row-x" data-act="recur-amt" data-k="${esc(r.key)}" aria-label="Erwarteten Betrag für ${esc(r.name)} ändern" title="Erwarteten Betrag ändern">${ic("pencil","ic sm")}</button>` : ""}
     ${opts.x ? `<button class="row-x" data-act="recur-off" data-k="${esc(r.key)}" aria-label="${esc(r.name)} nicht als Fixposten zählen" title="Nicht als Fixposten zählen">${ic("close","ic sm")}</button>` : ""}</div>`;
 }
 function wUpcoming(b){
@@ -2064,7 +2126,7 @@ function viewDash(){
 function txFiltered(){
   const b = bounds(), f = ui.f, q = f.q.trim().toLowerCase();
   return state.tx.filter(t =>
-    (f.ins ? insOpen(t) : f.day ? t.date === f.day : inB(t,b))
+    (f.ins === "exp" ? !!(t.ins && t.ins.exp > 0 && !(t.ins.ref > 0)) : f.ins ? insOpen(t) : f.day ? t.date === f.day : inB(t,b))
     && (!f.cat || t.cat === f.cat)
     && (!f.dir || (f.dir === "in" ? t.amount > 0 : t.amount < 0))
     && (!f.name || (t.name||"").trim().toLowerCase() === f.name.toLowerCase())
@@ -2101,7 +2163,7 @@ function viewTx(){
   if (f.day) active.push(["day", dLong(f.day)]);
   if (f.name) active.push(["name", f.name]);
   if (f.batch) active.push(["batch", "Aus diesem Import"]);
-  if (f.ins) active.push(["ins", "Nicht bei der Versicherung eingereicht"]);
+  if (f.ins) active.push(["ins", f.ins === "exp" ? "Erstattung erwartet" : "Nicht bei der Versicherung eingereicht"]);
   // Häufigste Kategorien im Zeitraum als Schnellfilter
   const cnt = new Map(); for (const t of state.tx) if (inB(t,b)) cnt.set(t.cat, (cnt.get(t.cat)||0) + 1);
   const topCats = [...cnt].sort((a,b) => b[1]-a[1]).slice(0,5).map(([c]) => c);
@@ -2143,7 +2205,7 @@ function viewRecurring(){
   const rec = detectRecurring(), act = rec.filter(r => r.active), old = rec.filter(r => !r.active);
   const b = bounds(), k = planMonth(b);
   const exp = act.filter(r => r.sign < 0), inc = act.filter(r => r.sign > 0);
-  const mExp = exp.reduce((a,r) => a + r.monthly, 0), mInc = inc.reduce((a,r) => a + r.monthly, 0);
+  const mExp = exp.reduce((a,r) => a + ownMonthly(r), 0), mInc = inc.reduce((a,r) => a + r.monthly, 0);
   const st = act.map(r => ({r, st:recurStatus(r, k)})).filter(o => o.st.state !== "none");
   const open = st.filter(o => o.st.state === "open").sort((a,b) => a.st.date.localeCompare(b.st.date));
   const paid = st.filter(o => o.st.state === "paid").sort((a,b) => a.st.date.localeCompare(b.st.date));
@@ -2215,7 +2277,7 @@ function viewBudgets(){
 /* ---------- Mehr ---------- */
 function viewMore(){
   const a = state.anchor, real = state.demo ? 0 : state.tx.length;
-  const rec = detectRecurring().filter(r => r.active && r.sign < 0), mExp = rec.reduce((s,r) => s + r.monthly, 0);
+  const rec = detectRecurring().filter(r => r.active && r.sign < 0), mExp = rec.reduce((s,r) => s + ownMonthly(r), 0);
   const bal = a ? balanceSeries(TODAY, TODAY)[0].v : null;
   const item = (icon, title, sub, attrs, cls = "") => `<button class="row-item${cls}" ${attrs}><span class="avatar">${ic(icon)}</span><span class="row-main"><span class="row-title">${title}</span><span class="row-sub">${sub}</span></span><span class="chev">${ic("chevron","ic sm")}</span></button>`;
   const li = state.lastImport && state.tx.some(t => t.batch === state.lastImport.batch || t.mb === state.lastImport.batch) ? state.lastImport : null;
@@ -2316,7 +2378,8 @@ function txSheet(t, opts){
     </div>
     ${ATT_OK ? `<details class="ins-box" id="eIns"${tx.ins || isHealth(tx.cat) ? " open" : ""}><summary>Versicherung (Arztrechnung einreichen)</summary>
       <div class="form"><div class="field"><label for="eInsSub">Eingereicht am</label><input type="date" id="eInsSub" value="${esc(tx.ins && tx.ins.sub || "")}"><div class="quick-dates"><button type="button" class="chip" id="eInsToday">Heute</button></div></div>
-      <div class="field"><label for="eInsRef">Erstattet (€)</label><input id="eInsRef" inputmode="decimal" autocomplete="off" placeholder="optional" value="${tx.ins && tx.ins.ref ? n2.format(tx.ins.ref).replace(/\./g,"") : ""}"></div></div>
+      <div class="field"><label for="eInsExp">Erstattung erwartet (€)</label><input id="eInsExp" inputmode="decimal" autocomplete="off" placeholder="optional" value="${tx.ins && tx.ins.exp ? n2.format(tx.ins.exp).replace(/\./g,"") : ""}"></div>
+      <div class="field"><label for="eInsRef">Erstattung erhalten (€)</label><input id="eInsRef" inputmode="decimal" autocomplete="off" placeholder="wenn das Geld da ist" value="${tx.ins && tx.ins.ref ? n2.format(tx.ins.ref).replace(/\./g,"") : ""}"></div></div>
       <p class="note">Mit Beleg: oben „Teilen“ antippen und die App deiner Versicherung wählen.</p></details>` : ""}
     <label class="check" id="ruleBox" hidden><input type="checkbox" id="eRule"> <span id="ruleText"></span></label>
     <p class="err" id="eErr" hidden></p>
@@ -2338,6 +2401,7 @@ function txSheet(t, opts){
     sel.innerHTML = catOptions(catSel, dir > 0 ? "in" : "out");
     if (catSel) sel.value = catSel;
     $("#eCatAll", box).hidden = !showAll;
+    $("#eCatAll label", box).textContent = dir > 0 ? "Alle Kategorien (unten: Rückzahlung für eine Ausgabe)" : "Alle Kategorien";
   };
   const ruleSync = () => {
     const n = nameIn.value.trim(), show = n && catSel && catSel !== autoCat({name:n, purpose:t ? t.purpose : "", amount:dir});
@@ -2350,6 +2414,8 @@ function txSheet(t, opts){
     if (prev && catMap.has(prev.cat) && prev.cat !== catSel) out.push(`<button type="button" data-sc="${esc(prev.cat)}">Wie zuletzt: ${esc(catName(prev.cat))}</button>`);
     const ac = n ? autoCat({name:n, purpose:"", amount:dir}) : null;
     if (ac && ac !== catSel && ac !== fallback() && (!prev || ac !== prev.cat)) out.push(`<button type="button" data-sc="${esc(ac)}">${esc(catName(ac))}</button>`);
+    if (dir > 0 && cat(catSel).type !== "out") out.push(`<button type="button" data-back="1">Ist eine Rückzahlung (z. B. Freund zahlt Auslage zurück)</button>`);
+    if (dir > 0 && cat(catSel).type === "out") out.push(`<button type="button" data-sc="${esc(fallback())}">Doch eine Einnahme</button>`);
     $("#eSug", box).innerHTML = out.join(""); $("#eSug", box).hidden = !out.length;
   };
   const setCat = (id, touched) => { catSel = id; if (touched) catTouched = true; drawCats(); ruleSync(); sugSync(); };
@@ -2368,6 +2434,7 @@ function txSheet(t, opts){
   sel.addEventListener("change", () => setCat(sel.value, true));
   $("#eSug", box).addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.back){ showAll = true; drawCats(); sel.focus(); return; }
     if (b.dataset.amt) amtIn.value = n2.format(+b.dataset.amt).replace(/\./g,"");
     if (b.dataset.sc) setCat(b.dataset.sc, true); else sugSync();
   });
@@ -2458,8 +2525,8 @@ function txSheet(t, opts){
       if (att) rec.att = att; else delete rec.att;
     }
     if ($("#eInsSub", box)){
-      const sub = $("#eInsSub", box).value, ref = parseAmount($("#eInsRef", box).value);
-      if (sub || ref) rec.ins = {sub:sub || "", ref:ref ? r2(Math.abs(ref)) : 0}; else delete rec.ins;
+      const sub = $("#eInsSub", box).value, ref = parseAmount($("#eInsRef", box).value), ex = parseAmount($("#eInsExp", box).value);
+      if (sub || ref || ex) rec.ins = {sub:sub || "", exp:ex ? r2(Math.abs(ex)) : 0, ref:ref ? r2(Math.abs(ref)) : 0}; else delete rec.ins;
     }
     if (isNew && scanned){ rec.scan = true; const due = scanDue === "+30" ? addDays(date, 30) : scanDue; if (due && due > date) rec.due = due; }
     months.add(ym(date));
@@ -2542,6 +2609,25 @@ function catSheet(id){
   });
 }
 
+function recurAmtSheet(key){
+  const r = detectRecurring().find(x => x.key === key); if (!r) return;
+  const box = openSheet(`<form id="raForm" class="stack" style="gap:var(--s-4)" novalidate>
+    ${sheetHead(shortName(r.name))}
+    <p class="note" style="font-size:var(--fs-sm)">Erkannt: ${esc(fmt(r.detected))} ${esc(r.every)}. Ändert sich der Betrag ab jetzt (z. B. Förderung halbiert, neuer Preis), trag den neuen Betrag ein. Er gilt für „Noch verfügbar“, Fixkosten und Prognose.</p>
+    <div class="amount-input ${r.sign > 0 ? "in" : "out"}"><input id="raAmt" inputmode="decimal" autocomplete="off" value="${n2.format(r.amount).replace(/\./g,"")}" aria-label="Erwarteter Betrag in Euro" autofocus data-mfocus="1"><span class="cur">€</span></div>
+    <p class="err" id="raErr" hidden></p>
+    <button class="btn primary block">Speichern</button>
+    ${r.custom ? `<div class="btn-row"><button type="button" class="btn ghost" id="raReset">Erkannten Betrag verwenden (${esc(fmt(r.detected))})</button></div>` : ""}</form>`);
+  const done = () => { changed(); markDirty([], true); closeSheet(); render(); };
+  $("#raForm", box).addEventListener("submit", e => {
+    e.preventDefault();
+    const v = parseAmount($("#raAmt", box).value);
+    if (v == null || v <= 0){ const er = $("#raErr", box); er.textContent = "Bitte einen Betrag eingeben, z. B. 250,00."; er.hidden = false; return; }
+    if (Math.abs(Math.abs(v) - r.detected) < 0.005) delete state.recurAmt[key]; else state.recurAmt[key] = r2(Math.abs(v));
+    done();
+  });
+  if ($("#raReset", box)) $("#raReset", box).addEventListener("click", () => { delete state.recurAmt[key]; done(); });
+}
 function anchorSheet(){
   const a = state.anchor;
   const box = openSheet(`<form id="anForm" class="stack" style="gap:var(--s-4)" novalidate>
@@ -2925,7 +3011,7 @@ function restoreBackup(text){
   if (!v || v.app !== "haushaltsbuch" || !Array.isArray(v.tx)){ toast("Diese Datei ist keine Sicherung des Haushaltsbuchs."); return; }
   confirmSheet("Sicherung laden?", `Die Sicherung vom ${esc(dDE((v.exported||TODAY).slice(0,10)))} enthält ${v.tx.length} Buchungen. Sie ersetzt alle aktuellen Daten, Kategorien, Budgets und Regeln.`, "Sicherung laden", () => {
     const months = new Set([...state.tx, ...v.tx].map(t => ym(t.date)));
-    state.demo = false; state.tx = v.tx; state.cats = defaultCats(); state.layout = clone(DEFAULT_LAYOUT); state.anchor = null; state.recurOff = []; state.gone = []; state.lastImport = null; state.impMaps = {};
+    state.demo = false; state.tx = v.tx; state.cats = defaultCats(); state.layout = clone(DEFAULT_LAYOUT); state.anchor = null; state.recurOff = []; state.recurAmt = {}; state.gone = []; state.lastImport = null; state.impMaps = {};
     applySettings(v.settings || {});
     indexCats(); changed(); ui.range.anchor = null;
     markDirty([...months], true); render(); toast("Sicherung geladen.");
@@ -2996,6 +3082,10 @@ document.addEventListener("click", e => {
     case "unfilter": ui.f[el.dataset.k] = ""; render(); break;
     case "unfilter-all": ui.f = {q:"", cat:"", dir:"", day:"", name:"", batch:"", ins:""}; render(); break;
     case "filter-ins": drill({ins:"open"}); break;
+    case "filter-ins-exp": drill({ins:"exp"}); break;
+    case "recur-amt": recurAmtSheet(el.dataset.k); break;
+    case "share-link": { const months = new Set(), n = addRule(el.dataset.n, el.dataset.c, months); changed(); saveTx([...months]); markDirty([], true); render();
+      toast(`${n} Überweisung${n === 1 ? "" : "en"} von „${el.dataset.n}“ zählen jetzt als Rückzahlung bei ${catName(el.dataset.c)}. Die Regel findest du unter Budgets.`); break; }
     case "edit-tx": { const t = state.tx.find(x => x.id === el.dataset.id); if (t) txSheet(t); break; }
     case "sel-tx": { const id = el.dataset.id; if (ui.sel.has(id)) ui.sel.delete(id); else ui.sel.add(id); const keep = scrollY; render(); scrollTo({top:keep}); break; }
     case "del-tx": deleteTx([el.dataset.id]); break;
