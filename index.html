@@ -1690,6 +1690,10 @@ function heroCard(b){
     if (s.inc <= 0) sub = s.exp ? `Keine Einnahmen in diesem Zeitraum.` : `Keine Buchungen in diesem Zeitraum.`;
     else if (s.bal >= 0) sub = `Von <span class="amt">${esc(fmt0(s.inc))}</span> Einnahmen sind <strong>${n0.format(r)} %</strong> übrig.${pr != null ? ` ${pl} waren es ${n0.format(pr)} %.` : ""}`;
     else sub = `Du hast <strong class="amt">${esc(fmt(-s.bal))}</strong> mehr ausgegeben als eingenommen.${pr != null && pr >= 0 ? ` ${pl} blieben ${n0.format(pr)} % übrig.` : ""}`;
+    if (s.inc > 0){
+      const rid = recurringIds(), once = txIn(b).filter(t => t.amount >= 200 && t.amount >= s.inc * 0.25 && !isNeutral(t.cat) && !rid.has(t.id)).sort((a,b) => b.amount - a.amount)[0];
+      if (once) sub += ` Darin <span class="amt">${esc(fmt0(once.amount))}</span> einmalig (${esc(shortName(once.name || "Eingang"))}).`;
+    }
     const total = Math.max(s.inc, s.exp, 1);
     split = `<i class="s-exp" style="width:${(s.exp/total*100).toFixed(1)}%"></i>${s.bal > 0 ? `<i class="s-save" style="flex:1"></i>` : ""}`;
     legend = "";
@@ -1841,7 +1845,7 @@ function wBurn(b){
 
 /* ---------- Auffälligkeiten ---------- */
 function insightsList(b){
-  const out = [];
+  const out = []; let bk = null;
   const list = txIn(b), pb = prevBounds(b);
   const newest = state.tx.reduce((a,t) => t.src === "csv" && t.date > a ? t.date : a, "");
   const stale = isRunning(b) && newest && daysBetween(newest, TODAY) > 1;
@@ -1861,6 +1865,8 @@ function insightsList(b){
   const over = budgetRows(k).filter(r => r.left < 0);
   if (over.length) out.push({tone:"crit", mk:"!", act:`data-tab-go="budgets"`, html:`${over.length === 1 ? `Budget <b>${esc(catName(over[0].id))}</b> ist` : `<b>${over.length} Budgets</b> sind`} im ${esc(mName(k))} überschritten.`});
   const rec = detectRecurring().filter(r => r.active && r.sign < 0);
+  const unc = list.filter(t => t.amount < 0 && t.cat === "Sonstiges"), uncSum = unc.reduce((a,t) => a - t.amount, 0), allExp = sums(list).exp;
+  if (unc.length >= 3 && allExp > 0 && uncSum / allExp >= 0.05) out.push({tone:"warn", mk:"?", act:`data-act="filter-cat" data-c="Sonstiges"`, html:`<b>${unc.length} Ausgaben (${A(uncSum)})</b> haben keine Kategorie. Antippen und zuordnen; mit „künftig immer“ merkt sich die App den Empfänger.`});
   const shared = rec.find(r => r.share);
   if (shared){ const s = shared.share, who = s.payers.map(p => esc(shortName(p.name))).join(", ");
     out.push({tone:"info", mk:"⇄", act:`data-tab-go="fixkosten"`, html:`<b>${esc(shortName(shared.name))}</b> kostet ${A(shared.amount)}, vermutlich ein Abo für ${s.k} Personen (je ${A(shared.amount / s.k)}). ${who} ${s.payers.length === 1 ? "überweist" : "überweisen"} dir den Anteil. Effektiv zahlst du ≈ ${A(Math.max(0, s.own))}.`}); }
@@ -1882,9 +1888,9 @@ function insightsList(b){
   if (ins.length) out.unshift({tone:"warn", mk:"✚", act:`data-act="filter-ins"`, html:`<b>${ins.length === 1 ? "1 Arztrechnung" : ins.length + " Arztrechnungen"}</b> mit Beleg noch nicht bei der Versicherung eingereicht (${A(ins.reduce((a,t) => a - t.amount, 0))}). Antippen, Beleg teilen, Datum eintragen.`});
   if (store.kind !== "db" && !state.demo && state.tx.length){
     const age = state.lastBackup ? daysBetween(state.lastBackup.slice(0,10), TODAY) : null;
-    if (age === null || age > 30) out.unshift({tone:"warn", mk:"⤓", act:`data-act="backup"`, html: age === null ? "Du hast noch keine Sicherung angelegt. Deine Daten liegen nur auf diesem Gerät. Antippen zum Sichern." : `Deine letzte Sicherung ist ${age} Tage alt. Antippen zum Sichern.`});
+    if (age === null || age > 30) bk = ({tone:"warn", mk:"⤓", act:`data-act="backup"`, html: age === null ? "Du hast noch keine Sicherung angelegt. Deine Daten liegen nur auf diesem Gerät. Antippen zum Sichern." : `Deine letzte Sicherung ist ${age} Tage alt. Antippen zum Sichern.`});
   }
-  return out.slice(0,4);
+  return bk ? [...out.slice(0,3), bk] : out.slice(0,4);
 }
 function wInsights(b){
   const list = insightsList(b);
@@ -1970,7 +1976,7 @@ function recurItem(o, opts = {}){
   const sub = (st ? (st.state === "paid" ? "bezahlt am " + dShort(st.date) : "erwartet am " + dShort(st.date)) : `${r.every} · ${r.active ? "nächste " + dShort(r.next) : "zuletzt " + dShort(r.last)}`)
     + (r.custom ? " · Betrag von dir angepasst" : "")
     + (r.share && opts.x ? ` · vermutlich für ${r.share.k} Personen (je ${fmt(r.amount / r.share.k)}), ${r.share.payers.length === 1 ? "1 Person überweist" : r.share.payers.length + " Personen überweisen"} dir ihren Anteil, effektiv zahlst du ≈ ${fmt(Math.max(0, r.share.own))}` : "");
-  const chg = r.change ? ` <span class="pill ${r.change * r.sign < 0 ? "warn" : "good"}">${r.change > 0 ? "▲" : "▼"} ${A(Math.abs(r.change))}</span>` : "";
+  const chg = r.change ? ` <span class="pill ${r.change * r.sign < 0 ? "warn" : "good"}">${r.change > 0 ? "▲" : "▼"} neu, vorher ${A(r.prevAmount)}</span>` : "";
   const amt = st ? st.amount : r.amount;
   return `<div class="row-item${opts.x ? " has-x" : ""}"><button class="row-btn" data-act="filter-name" data-name="${esc(r.name)}">${avatar(r.cat)}<span class="row-main"><span class="row-title" title="${esc(r.name)}">${esc(shortName(r.name))}${r.detail ? ` <span class="row-detail">· ${esc(r.detail)}</span>` : ""}</span><span class="row-sub">${esc(sub)}${chg}</span></span>
     <span class="row-amt">${r.sign < 0 ? A(-amt) : `<span class="pos">${AS(amt)}</span>`}${opts.monthly && r.per !== 1 ? `<small>${A(r.monthly)} / Monat</small>` : ""}</span></button>
@@ -2206,7 +2212,7 @@ function viewRecurring(){
   const b = bounds(), k = planMonth(b);
   const exp = act.filter(r => r.sign < 0), inc = act.filter(r => r.sign > 0);
   const mExp = exp.reduce((a,r) => a + r.monthly, 0), mInc = inc.reduce((a,r) => a + r.monthly, 0);
-  const st = act.map(r => ({r, st:recurStatus(r, k)})).filter(o => o.st.state !== "none");
+  const st = act.filter(r => r.sign < 0).map(r => ({r, st:recurStatus(r, k)})).filter(o => o.st.state !== "none");
   const open = st.filter(o => o.st.state === "open").sort((a,b) => a.st.date.localeCompare(b.st.date));
   const paid = st.filter(o => o.st.state === "paid").sort((a,b) => a.st.date.localeCompare(b.st.date));
   const sumOf = arr => arr.reduce((a,o) => a + (o.r.sign < 0 ? o.st.amount : 0), 0);
@@ -2219,7 +2225,8 @@ function viewRecurring(){
       <section class="panel"><div class="panel-head"><h2>Noch offen im ${esc(mName(k))}</h2><span class="sub">${open.length}</span></div><div class="rows">${open.map(o => recurItem(o)).join("") || empty("Nichts mehr offen.", "check")}</div></section>
       <section class="panel"><div class="panel-head"><h2>Bezahlt im ${esc(mName(k))}</h2><span class="sub">${paid.length}</span></div><div class="rows">${paid.map(o => recurItem(o)).join("") || empty("Noch nichts bezahlt.", "repeat")}</div></section>
     </div>
-    <section class="panel"><div class="panel-head"><h2>Alle Fixposten</h2><span class="sub">${act.length} aktiv</span></div>${list(act, {x:true, monthly:true})}
+    ${inc.length ? `<section class="panel"><div class="panel-head"><h2>Regelmäßige Einnahmen</h2><span class="sub">${A(mInc)} pro Monat</span></div>${list(inc, {x:true, monthly:true})}<div class="panel-foot note">Ändert sich ein Betrag (z. B. Förderung gekürzt), rechnet die Prognose ab der letzten Zahlung mit dem neuen Betrag. Mit dem Stift korrigierst du ihn selbst.</div></section>` : ""}
+    <section class="panel"><div class="panel-head"><h2>Alle Fixkosten & Abos</h2><span class="sub">${exp.length} aktiv</span></div>${list(exp, {x:true, monthly:true})}
       <div class="panel-foot note"><span>Erkannt werden Zahlungen beim selben Empfänger mit ähnlichem Betrag in regelmäßigem Abstand (monatlich bis jährlich). Mit × nimmst du einen Posten heraus.</span>${state.recurOff.length ? `<button class="link" data-act="recur-reset">${state.recurOff.length} ausgeschlossene wieder anzeigen</button>` : ""}</div></section>
     ${old.length ? `<section class="panel"><div class="panel-head"><h2>Möglicherweise beendet</h2><span class="sub">seit längerem keine Zahlung</span></div>${list(old, {x:true, monthly:true})}</section>` : ""}
   </div>`;
