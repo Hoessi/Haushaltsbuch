@@ -721,6 +721,7 @@ kbd{font-family:var(--font-body);font-size:12px;border:1px solid var(--line-stro
 .ins-box .form{margin-top:var(--s-2)}
 .ins-box .note{margin:var(--s-2) 0 0;font-size:var(--fs-xs)}
 .tx .clip{font-size:12px;margin-left:4px;color:var(--fg-3)}
+.more-widgets{display:block;width:100%;padding:14px;border:1px dashed var(--line);border-radius:14px;background:transparent;color:var(--fg-3);font-weight:600;font-size:var(--fs-sm)}
 
 </style>
 </head>
@@ -1127,10 +1128,7 @@ function catOptions(sel, type){
   }
   const order = [...GROUPS, ...[...by.keys()].filter(g=>!GROUPS.includes(g))];
   const opt = c => `<option value="${esc(c.id)}"${c.id===sel?" selected":""}>${esc(c.n)}</option>`;
-  // Bei Einnahmen: Rückzahlung einer Ausgabe (Freund zahlt Auslage zurück, Anteil am Abo, Erstattung) mindert diese Ausgabe
-  const back = type === "in" ? state.cats.filter(c => c.type === "out" && !c.hidden && c.id !== sel) : [];
-  return order.filter(g=>by.has(g)).map(g => `<optgroup label="${esc(g)}">${by.get(g).map(opt).join("")}</optgroup>`).join("")
-    + (back.length ? `<optgroup label="Rückzahlung für … (mindert die Ausgaben)">${back.map(opt).join("")}</optgroup>` : "");
+  return order.filter(g=>by.has(g)).map(g => `<optgroup label="${esc(g)}">${by.get(g).map(opt).join("")}</optgroup>`).join("");
 }
 // Geld, das vom Depot oder Sparkonto zurückkommt, ist kein Einkommen, sondern eine Umbuchung
 const savingsCat = t => t.amount > 0 && catMap.has("Umbuchung") ? "Umbuchung" : "Sparen & Anlage";
@@ -1143,11 +1141,6 @@ function autoCat(t){
     if (!c.inc && !c.neutral && t.amount > 0 && c.n !== "Sparen & Anlage") continue;
     if (c.kw.some(k => kwHit(hay,k))) return c.n === "Sparen & Anlage" ? savingsCat(t) : c.n;
   }
-  // Geld von einer Versicherung (Leistung, Erstattung) gehört zu Versicherungen und mindert dort die Kosten
-  if (t.amount > 0 && catMap.has("Versicherungen")){ const v = BUILTIN.find(c => c.n === "Versicherungen"); if (v && v.kw.some(k => kwHit(hay,k)) && !/gehalt|lohn|bezug/.test(hay)) return "Versicherungen"; }
-  // Gutschrift eines Händlers (Retoure, Storno, Erstattung): zur Ausgabe-Kategorie, dort mindert sie die Ausgaben statt als Einnahme zu zählen
-  if (t.amount > 0 && /gutschrift|retour|r(ü|ue)ckerstatt|erstattung|storno|refund|r(ü|ue)ckzahlung|r(ü|ue)ckvergütung/.test(hay))
-    for (const c of BUILTIN) if (!c.inc && !c.neutral && c.n !== "Sparen & Anlage" && catMap.has(c.n) && c.kw.some(k => kwHit(hay,k))) return c.n;
   if (t.bankCat && catMap.has(t.bankCat)){
     if (t.bankCat === "Sparen & Anlage") return savingsCat(t);
     const c = cat(t.bankCat);
@@ -1160,7 +1153,9 @@ function autoCat(t){
 const DEFAULT_BUDGETS = {"Lebensmittel":400,"Essen gehen":150,"Shopping":120,"Freizeit & Abos":80,"Mobilität":200,"Drogerie & Gesundheit":50};
 const WIDGET_IDS = ["kpis","budgets","burn","insights","upcoming","cashflow","categories","balance","recent","calendar","merchants","biggest"];
 const KPI_IDS = ["rate","tightest","fixed","forecast","perday","inc","exp"];
-const DEFAULT_LAYOUT = {order:[...WIDGET_IDS], hidden:["merchants","biggest"], kpis:["rate","tightest","fixed","forecast"], cf:12};
+// Übersicht schlank: oben Hero + Kennzahlen, darunter nur Hinweise, Anstehendes und Kategorien. Der Rest lässt sich einblenden.
+const DEFAULT_ORDER = ["kpis","insights","upcoming","categories","budgets","burn","cashflow","balance","recent","calendar","merchants","biggest"];
+const DEFAULT_LAYOUT = {v:2, order:[...DEFAULT_ORDER], hidden:["budgets","burn","cashflow","balance","recent","calendar","merchants","biggest"], kpis:["rate","tightest","fixed","forecast"], cf:12};
 const state = { tx:[], rules:[], budgets:{...DEFAULT_BUDGETS}, cats:defaultCats(), layout:clone(DEFAULT_LAYOUT), anchor:null, recurOff:[], recurAmt:{}, lastBackup:null, gone:[], lastImport:null, impMaps:{}, demo:true };
 const ui = { tab:"uebersicht", range:{type:"month", anchor:null}, f:{q:"", cat:"", dir:"", day:"", name:"", batch:""}, limit:80, sel:new Set(), selMode:false, privacy:false };
 const TABS = [["uebersicht","Übersicht","overview"],["buchungen","Buchungen","list"],["fixkosten","Fixkosten","repeat"],["budgets","Budgets","target"],["mehr","Mehr","more"]];
@@ -1197,7 +1192,9 @@ function applySettings(v){
     const order = v.layout.order.filter(id => WIDGET_IDS.includes(id));
     for (const id of WIDGET_IDS) if (!order.includes(id)) order.push(id);
     const kpis = Array.isArray(v.layout.kpis) ? v.layout.kpis.filter(k => KPI_IDS.includes(k)) : [...DEFAULT_LAYOUT.kpis];
-    state.layout = {order, hidden:(v.layout.hidden||[]).filter(id=>WIDGET_IDS.includes(id)), kpis, cf: v.layout.cf === 6 ? 6 : 12};
+    state.layout = {v:2, order, hidden:(v.layout.hidden||[]).filter(id=>WIDGET_IDS.includes(id)), kpis, cf: v.layout.cf === 6 ? 6 : 12};
+    // Einmalig auf die schlanke Übersicht umstellen (2026-12); danach gilt, was du selbst einstellst
+    if (v.layout.v !== 2){ state.layout.order = [...DEFAULT_ORDER]; state.layout.hidden = [...DEFAULT_LAYOUT.hidden]; store.dirtySettings = true; }
   }
   if (v.anchor && v.anchor.date) state.anchor = v.anchor;
   if (Array.isArray(v.recurOff)) state.recurOff = v.recurOff;
@@ -1311,15 +1308,14 @@ function prevBounds(b){
 }
 const inB = (t,b) => t.date >= b.start && t.date <= b.end;
 const txIn = b => state.tx.filter(t => inB(t,b));
-// Einnahmen = Buchungen in Einnahme-Kategorien (Rückbuchungen mindern sie). Gutschriften in Ausgabe-Kategorien
-// (Erstattung, Retoure) mindern die Ausgaben statt als Einnahme zu zählen. So passen Summen, Kategorien und Prozente zusammen.
+// Jeder Geldeingang zählt als Einnahme (auch Rückzahlungen von Freunden und Geld von der Versicherung), jeder Ausgang als Ausgabe.
+// Umbuchungen zählen nicht. save = davon aufs Sparkonto/Depot (für die Sparquote).
 function sums(list){
   let inc = 0, exp = 0, save = 0;
   for (const t of list){
     const c = cat(t.cat); if (c.type === "neutral") continue;
-    if (c.type === "in") inc += t.amount; else { exp -= t.amount; if (c.g === "Sparen") save -= t.amount; }
+    if (t.amount > 0) inc += t.amount; else { exp -= t.amount; if (c.g === "Sparen") save -= t.amount; }
   }
-  inc = Math.max(0, inc);
   return {inc, exp, save, bal:inc-exp};
 }
 // Monate, die der Import vollständig abdeckt (erste bis letzte Bankbuchung), neueste zuerst; für Durchschnittswerte
@@ -1373,10 +1369,16 @@ function detectRecurring(){
     const amts = sorted.map(t => Math.abs(t.amount));
     // Von hinten nach vorne: der aktuelle Betrag zählt. Ältere Beträge vor einer Preisänderung fallen weg,
     // einzelne Ausreißer (Sonderzahlung, Teilbetrag) werden übersprungen.
-    const ref = median(amts.slice(-3)), fits = a => a >= ref*0.7 && a <= ref*1.4;
+    // Stufe: die letzte Zahlung weicht deutlich ab, die zwei davor waren gleich (z. B. Förderung halbiert, neuer Tarif).
+    // Dann gilt der neue Betrag ab jetzt; erkannt wird der Posten aus den Zahlungen davor.
+    const n = amts.length, r0 = n >= 3 ? median(amts.slice(Math.max(0, n-4), -1)) : 0;
+    const okR0 = a => a >= r0*0.7 && a <= r0*1.4;
+    const shift = n >= 3 && !okR0(amts[n-1]) && okR0(amts[n-2]) && okR0(amts[n-3]) && amts[n-1] >= r0*0.2 && amts[n-1] <= r0*3
+      && Math.abs(daysBetween(sorted[n-2].date, sorted[n-1].date) - daysBetween(sorted[n-3].date, sorted[n-2].date)) <= 12 ? amts[n-1] : null;
+    const ref = shift ? r0 : median(amts.slice(-3)), fits = a => a >= ref*0.7 && a <= ref*1.4;
     const maxSkip = Math.floor(sorted.length / 6);
     let first = sorted.length, skips = 0;
-    for (let i = sorted.length - 1; i >= 0; i--){
+    for (let i = sorted.length - 1 - (shift ? 1 : 0); i >= 0; i--){
       if (fits(amts[i])) first = i;
       else if (skips < maxSkip && i > 0) skips++;
       else break;
@@ -1408,10 +1410,10 @@ function detectRecurring(){
     if ((!exact || pos) && core.length < 3) return false;
     // Schwankende Beträge bei Kartenzahlungen oder aus einem Sammel-Empfänger brauchen mehr Belege
     if (!exact && (pos || loose) && core.length < 4) return false;
-    const la = Math.abs(last.amount), amount = fits(la) ? la : r2(median(ca.slice(-3)));
+    const la = Math.abs(last.amount), amount = shift ? la : fits(la) ? la : r2(median(ca.slice(-3)));
     // Preisänderung nur melden, wenn der Betrag vorher stabil war
-    const pa = ca.slice(-3, -1), prevAmount = pa.length ? pa[pa.length-1] : amount;
-    const change = pa.length === 2 && Math.abs(pa[0] - pa[1]) < 0.01 && Math.abs(amount - prevAmount) >= 0.01 ? r2(amount - prevAmount) : 0;
+    const pa = shift ? ca.slice(-2) : ca.slice(-3, -1), prevAmount = pa.length ? pa[pa.length-1] : amount;
+    const change = shift ? r2(amount - prevAmount) : pa.length === 2 && Math.abs(pa[0] - pa[1]) < 0.01 && Math.abs(amount - prevAmount) >= 0.01 ? r2(amount - prevAmount) : 0;
     const active = monthsBetween(ym(last.date), refK) <= per;
     if (!active && core.length < 3) return false;
     // Von dir geänderter erwarteter Betrag (z. B. Förderung halbiert) gilt für Prognose und Plan
@@ -1459,10 +1461,9 @@ function shareDetect(rec){
   for (const t of state.tx){
     if (t.amount <= 0 || t.date < since || !t.name) continue;
     const c = cat(t.cat);
-    if (!(c.type === "out" || c.id === "Sonstige Einnahmen")) continue;
+    if (c.type === "neutral" || c.id === "Einkommen") continue;
     let best = null;
     for (const r of subs){
-      if (c.type === "out" && t.cat !== r.cat) continue;
       if (normKey(t.name) === normKey(r.name)) continue;
       for (const k of [2,3,4,5,6,7,8]) for (const m of [1,2,3,6,12]){
         const want = m * r.amount / k, err = Math.abs(t.amount - want);
@@ -1477,22 +1478,18 @@ function shareDetect(rec){
     // pro Person das Abo, zu dem die meisten Zahlungen passen
     const cnt = new Map(); for (const h of hits) cnt.set(h.r, (cnt.get(h.r)||0) + 1);
     const r = [...cnt].sort((a,b) => b[1]-a[1])[0][0], mine = hits.filter(h => h.r === r);
-    const linked = mine.every(h => h.t.cat === r.cat);
-    if (mine.length < 2 && !linked) continue;
+    if (mine.length < 2) continue;
     const kk = new Map(); for (const h of mine) kk.set(h.k, (kk.get(h.k)||0) + 1);
     const k = [...kk].sort((a,b) => b[1]-a[1] || a[0]-b[0])[0][0];
     const last = mine.map(h => h.t).sort((a,b) => a.date.localeCompare(b.date)).pop();
-    (r.share || (r.share = {payers:[]})).payers.push({name:last.name, k, per:r.amount / k, linked, n:mine.length});
+    (r.share || (r.share = {payers:[]})).payers.push({name:last.name, k, per:r.amount / k, n:mine.length});
   }
   for (const r of subs) if (r.share){
     const s = r.share, ks = s.payers.map(p => p.k);
     s.k = Math.max(s.payers.length + 1, ...ks);
-    s.back = s.payers.filter(p => p.linked).reduce((a,p) => a + p.per, 0);
     s.own = r.amount - s.payers.reduce((a,p) => a + p.per, 0);
-    r.ownMonthly = (r.amount - s.back) / r.per;
   }
 }
-const ownMonthly = r => r.ownMonthly != null ? r.ownMonthly : r.monthly;
 function recurStatus(r, k){
   const paid = r.items.filter(t => ym(t.date) === k);
   if (paid.length) return {state:"paid", date:paid[paid.length-1].date, amount:Math.abs(paid[paid.length-1].amount)};
@@ -1741,7 +1738,7 @@ function kpiTile(id, b){
     case "fixed": {
       const rec = detectRecurring().filter(r => r.active && r.sign < 0);
       if (!rec.length) return tile({l:"Fixkosten & Abos", v:"–", d:"Werden erkannt, sobald zwei Monate Buchungen vorliegen.", act:`data-tab-go="fixkosten"`});
-      const sum = rec.reduce((a,r) => a + ownMonthly(r), 0), open = rec.filter(r => recurStatus(r, k).state === "open").length;
+      const sum = rec.reduce((a,r) => a + r.monthly, 0), open = rec.filter(r => recurStatus(r, k).state === "open").length;
       return tile({l:"Fixkosten & Abos", v:A(sum), d:`${rec.length} Posten pro Monat${k >= curK ? ` · ${open} noch offen` : ""}`, act:`data-tab-go="fixkosten"`});
     }
     case "forecast": {
@@ -1768,7 +1765,7 @@ function kpiTile(id, b){
   return "";
 }
 function wKpis(b){
-  const ids = state.layout.kpis.filter(k => KPI_IDS.includes(k));
+  const ids = state.layout.kpis.filter(k => KPI_IDS.includes(k) && (k !== "forecast" || state.anchor));
   if (!ids.length) return null;
   return {bare:true, html:`<section class="kpis span" aria-label="Kennzahlen">${ids.map(id => kpiTile(id, b)).join("")}</section>`};
 }
@@ -1846,7 +1843,9 @@ function wBurn(b){
 function insightsList(b){
   const out = [];
   const list = txIn(b), pb = prevBounds(b);
-  if (pb){
+  const newest = state.tx.reduce((a,t) => t.src === "csv" && t.date > a ? t.date : a, "");
+  const stale = isRunning(b) && newest && daysBetween(newest, TODAY) > 1;
+  if (pb && !stale){
     const cur = expByCat(list), prev = expByCat(prevTx(b, pb));
     let up = null, down = null;
     for (const c of new Set([...cur.keys(), ...prev.keys()])){
@@ -1862,16 +1861,17 @@ function insightsList(b){
   const over = budgetRows(k).filter(r => r.left < 0);
   if (over.length) out.push({tone:"crit", mk:"!", act:`data-tab-go="budgets"`, html:`${over.length === 1 ? `Budget <b>${esc(catName(over[0].id))}</b> ist` : `<b>${over.length} Budgets</b> sind`} im ${esc(mName(k))} überschritten.`});
   const rec = detectRecurring().filter(r => r.active && r.sign < 0);
-  for (const r of rec) for (const p of (r.share ? r.share.payers : []).filter(p => !p.linked).slice(0, 2))
-    out.unshift({tone:"info", mk:"⇄", act:`data-act="share-link" data-n="${esc(p.name)}" data-c="${esc(r.cat)}"`, html:`<b>${esc(shortName(p.name))}</b> überweist dir ${p.n}× ${A(p.per)}. Das passt zum Anteil an <b>${esc(shortName(r.name))}</b> (${A(r.amount)} geteilt durch ${p.k}). Antippen: als Rückzahlung verrechnen statt als Einnahme zählen.`});
+  const shared = rec.find(r => r.share);
+  if (shared){ const s = shared.share, who = s.payers.map(p => esc(shortName(p.name))).join(", ");
+    out.push({tone:"info", mk:"⇄", act:`data-tab-go="fixkosten"`, html:`<b>${esc(shortName(shared.name))}</b> kostet ${A(shared.amount)}, vermutlich ein Abo für ${s.k} Personen (je ${A(shared.amount / s.k)}). ${who} ${s.payers.length === 1 ? "überweist" : "überweisen"} dir den Anteil. Effektiv zahlst du ≈ ${A(Math.max(0, s.own))}.`}); }
   const changedR = rec.filter(r => r.change && r.sign < 0 && daysBetween(r.last, TODAY) <= 62).sort((a,b) => Math.abs(b.change) - Math.abs(a.change))[0];
   if (changedR) out.push({tone: changedR.change > 0 ? "warn" : "good", mk:"€", act:`data-tab-go="fixkosten"`, html:`<b>${esc(changedR.name)}</b> kostet jetzt ${A(changedR.amount)} statt ${A(changedR.prevAmount)}.`});
   if (rec.length){
-    const fixed = rec.reduce((a,r) => a + ownMonthly(r), 0);
-    // Bezug: durchschnittliche Einnahmen der letzten vollständig importierten Monate (angebrochene Monate würden den Anteil verfälschen)
-    const ms = fullMonths(3);
-    const incAvg = ms.length ? ms.reduce((a,m) => a + sums(state.tx.filter(t => ym(t.date) === m)).inc, 0) / ms.length : 0;
-    out.push({tone:"info", mk:"↻", act:`data-tab-go="fixkosten"`, html:`Fixkosten & Abos: <b>${A(fixed)}</b> pro Monat${incAvg > 0 ? `, das sind ${n0.format(fixed/incAvg*100)} % von durchschnittlich ${A0(incAvg)} Einnahmen (${ms.length === 1 ? "1 Monat" : ms.length + " Monate"})` : ""}.`});
+    const fixed = rec.reduce((a,r) => a + r.monthly, 0);
+    // Bezug: regelmäßige Einnahmen (aktueller Betrag, z. B. gekürzte Förderung). Einmalige Eingänge würden den Anteil verzerren.
+    const reg = detectRecurring().filter(r => r.active && r.sign > 0).reduce((a,r) => a + r.monthly, 0);
+    const ms = fullMonths(3), incAvg = reg > 0 ? reg : ms.length ? ms.reduce((a,m) => a + sums(state.tx.filter(t => ym(t.date) === m)).inc, 0) / ms.length : 0;
+    out.push({tone:"info", mk:"↻", act:`data-tab-go="fixkosten"`, html:`Fixkosten & Abos: <b>${A(fixed)}</b> pro Monat${incAvg > 0 ? `, das sind ${n0.format(fixed/incAvg*100)} % ${reg > 0 ? `deiner regelmäßigen Einnahmen (${A0(reg)} pro Monat)` : `von durchschnittlich ${A0(incAvg)} Einnahmen`}` : ""}.`});
   }
   // Daten veraltet: an den nächsten Import erinnern (mit dem schnellsten Weg)
   const lastBank = state.demo ? "" : state.tx.reduce((a,t) => t.src === "csv" && t.date > a ? t.date : a, "");
@@ -1880,8 +1880,6 @@ function insightsList(b){
   if (insExp.length) out.unshift({tone:"good", mk:"↩", act:`data-act="filter-ins-exp"`, html:`Erwartete Erstattungen: <b>${A(insExp.reduce((a,t) => a + t.ins.exp, 0))}</b> aus ${insExp.length === 1 ? "1 Rechnung" : insExp.length + " Rechnungen"}. Wenn das Geld da ist, trag es bei der Rechnung als erhalten ein.`});
   const ins = ATT_OK ? state.tx.filter(insOpen) : [];
   if (ins.length) out.unshift({tone:"warn", mk:"✚", act:`data-act="filter-ins"`, html:`<b>${ins.length === 1 ? "1 Arztrechnung" : ins.length + " Arztrechnungen"}</b> mit Beleg noch nicht bei der Versicherung eingereicht (${A(ins.reduce((a,t) => a - t.amount, 0))}). Antippen, Beleg teilen, Datum eintragen.`});
-  const big = list.filter(t => t.amount < 0 && !isNeutral(t.cat)).sort((a,b) => a.amount - b.amount)[0];
-  if (big) out.push({tone:"info", mk:"◆", act:`data-act="edit-tx" data-id="${esc(big.id)}"`, html:`Größte Ausgabe: <b>${esc(big.name || "Ohne Empfänger")}</b>, ${A(-big.amount)} am ${esc(dShort(big.date))}.`});
   if (store.kind !== "db" && !state.demo && state.tx.length){
     const age = state.lastBackup ? daysBetween(state.lastBackup.slice(0,10), TODAY) : null;
     if (age === null || age > 30) out.unshift({tone:"warn", mk:"⤓", act:`data-act="backup"`, html: age === null ? "Du hast noch keine Sicherung angelegt. Deine Daten liegen nur auf diesem Gerät. Antippen zum Sichern." : `Deine letzte Sicherung ist ${age} Tage alt. Antippen zum Sichern.`});
@@ -1924,7 +1922,7 @@ function wCashflow(b){
 function wCategories(b){
   const n = b.months.length;
   const rows = [...expByCat(txIn(b))].filter(([,v]) => v > 0.004).sort((a,b) => b[1]-a[1]);
-  if (!rows.length) return {body:empty("Keine Ausgaben in diesem Zeitraum.", "tag"), h:160};
+  if (!rows.length) return {body:empty(isRunning(b) ? `Noch keine Ausgaben im ${mName(b.anchor)} importiert.` : "Keine Ausgaben in diesem Zeitraum.", "tag"), h:160};
   const total = rows.reduce((a,[,v]) => a + v, 0), max = Math.max(...rows.map(([c,v]) => Math.max(v, (state.budgets[c]||0)*n)));
   const shown = rows.slice(0, 8), rest = rows.slice(8);
   return {head:`<span class="sub">${A(total)}</span>`, body:`<div class="cats">${shown.map(([c,v]) => {
@@ -1971,7 +1969,7 @@ function recurItem(o, opts = {}){
   const r = o.r, st = o.st;
   const sub = (st ? (st.state === "paid" ? "bezahlt am " + dShort(st.date) : "erwartet am " + dShort(st.date)) : `${r.every} · ${r.active ? "nächste " + dShort(r.next) : "zuletzt " + dShort(r.last)}`)
     + (r.custom ? " · Betrag von dir angepasst" : "")
-    + (r.share ? ` · vermutlich für ${r.share.k} Personen (je ${fmt(r.amount / r.share.k)}), ${r.share.payers.length === 1 ? "1 Person zahlt" : r.share.payers.length + " Personen zahlen"} dir ihren Anteil, du trägst ≈ ${fmt(Math.max(0, r.share.own))}${r.share.payers.some(p => !p.linked) ? " (noch nicht verrechnet, siehe Hinweise)" : ""}` : "");
+    + (r.share && opts.x ? ` · vermutlich für ${r.share.k} Personen (je ${fmt(r.amount / r.share.k)}), ${r.share.payers.length === 1 ? "1 Person überweist" : r.share.payers.length + " Personen überweisen"} dir ihren Anteil, effektiv zahlst du ≈ ${fmt(Math.max(0, r.share.own))}` : "");
   const chg = r.change ? ` <span class="pill ${r.change * r.sign < 0 ? "warn" : "good"}">${r.change > 0 ? "▲" : "▼"} ${A(Math.abs(r.change))}</span>` : "";
   const amt = st ? st.amount : r.amount;
   return `<div class="row-item${opts.x ? " has-x" : ""}"><button class="row-btn" data-act="filter-name" data-name="${esc(r.name)}">${avatar(r.cat)}<span class="row-main"><span class="row-title" title="${esc(r.name)}">${esc(shortName(r.name))}${r.detail ? ` <span class="row-detail">· ${esc(r.detail)}</span>` : ""}</span><span class="row-sub">${esc(sub)}${chg}</span></span>
@@ -2104,6 +2102,8 @@ function viewDash(){
   const b = bounds(), L = state.layout;
   const parts = [{span:true, html:heroCard(b)}];
   for (const id of L.order) if (WIDGETS[id] && !L.hidden.includes(id)){ const r = renderWidget(id, b); if (r) parts.push(r); }
+  const nHidden = L.hidden.filter(id => WIDGETS[id]).length;
+  if (nHidden) parts.push({span:true, html:`<button type="button" class="more-widgets" data-act="layout">${nHidden} weitere Auswertungen einblenden</button>`});
   let html = "";
   if (!wideLayout()) html = parts.map(p => p.html).join("");
   else {
@@ -2205,7 +2205,7 @@ function viewRecurring(){
   const rec = detectRecurring(), act = rec.filter(r => r.active), old = rec.filter(r => !r.active);
   const b = bounds(), k = planMonth(b);
   const exp = act.filter(r => r.sign < 0), inc = act.filter(r => r.sign > 0);
-  const mExp = exp.reduce((a,r) => a + ownMonthly(r), 0), mInc = inc.reduce((a,r) => a + r.monthly, 0);
+  const mExp = exp.reduce((a,r) => a + r.monthly, 0), mInc = inc.reduce((a,r) => a + r.monthly, 0);
   const st = act.map(r => ({r, st:recurStatus(r, k)})).filter(o => o.st.state !== "none");
   const open = st.filter(o => o.st.state === "open").sort((a,b) => a.st.date.localeCompare(b.st.date));
   const paid = st.filter(o => o.st.state === "paid").sort((a,b) => a.st.date.localeCompare(b.st.date));
@@ -2277,7 +2277,7 @@ function viewBudgets(){
 /* ---------- Mehr ---------- */
 function viewMore(){
   const a = state.anchor, real = state.demo ? 0 : state.tx.length;
-  const rec = detectRecurring().filter(r => r.active && r.sign < 0), mExp = rec.reduce((s,r) => s + ownMonthly(r), 0);
+  const rec = detectRecurring().filter(r => r.active && r.sign < 0), mExp = rec.reduce((s,r) => s + r.monthly, 0);
   const bal = a ? balanceSeries(TODAY, TODAY)[0].v : null;
   const item = (icon, title, sub, attrs, cls = "") => `<button class="row-item${cls}" ${attrs}><span class="avatar">${ic(icon)}</span><span class="row-main"><span class="row-title">${title}</span><span class="row-sub">${sub}</span></span><span class="chev">${ic("chevron","ic sm")}</span></button>`;
   const li = state.lastImport && state.tx.some(t => t.batch === state.lastImport.batch || t.mb === state.lastImport.batch) ? state.lastImport : null;
@@ -2401,7 +2401,6 @@ function txSheet(t, opts){
     sel.innerHTML = catOptions(catSel, dir > 0 ? "in" : "out");
     if (catSel) sel.value = catSel;
     $("#eCatAll", box).hidden = !showAll;
-    $("#eCatAll label", box).textContent = dir > 0 ? "Alle Kategorien (unten: Rückzahlung für eine Ausgabe)" : "Alle Kategorien";
   };
   const ruleSync = () => {
     const n = nameIn.value.trim(), show = n && catSel && catSel !== autoCat({name:n, purpose:t ? t.purpose : "", amount:dir});
@@ -2414,8 +2413,6 @@ function txSheet(t, opts){
     if (prev && catMap.has(prev.cat) && prev.cat !== catSel) out.push(`<button type="button" data-sc="${esc(prev.cat)}">Wie zuletzt: ${esc(catName(prev.cat))}</button>`);
     const ac = n ? autoCat({name:n, purpose:"", amount:dir}) : null;
     if (ac && ac !== catSel && ac !== fallback() && (!prev || ac !== prev.cat)) out.push(`<button type="button" data-sc="${esc(ac)}">${esc(catName(ac))}</button>`);
-    if (dir > 0 && cat(catSel).type !== "out") out.push(`<button type="button" data-back="1">Ist eine Rückzahlung (z. B. Freund zahlt Auslage zurück)</button>`);
-    if (dir > 0 && cat(catSel).type === "out") out.push(`<button type="button" data-sc="${esc(fallback())}">Doch eine Einnahme</button>`);
     $("#eSug", box).innerHTML = out.join(""); $("#eSug", box).hidden = !out.length;
   };
   const setCat = (id, touched) => { catSel = id; if (touched) catTouched = true; drawCats(); ruleSync(); sugSync(); };
@@ -2434,7 +2431,6 @@ function txSheet(t, opts){
   sel.addEventListener("change", () => setCat(sel.value, true));
   $("#eSug", box).addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.back){ showAll = true; drawCats(); sel.focus(); return; }
     if (b.dataset.amt) amtIn.value = n2.format(+b.dataset.amt).replace(/\./g,"");
     if (b.dataset.sc) setCat(b.dataset.sc, true); else sugSync();
   });
@@ -3084,8 +3080,6 @@ document.addEventListener("click", e => {
     case "filter-ins": drill({ins:"open"}); break;
     case "filter-ins-exp": drill({ins:"exp"}); break;
     case "recur-amt": recurAmtSheet(el.dataset.k); break;
-    case "share-link": { const months = new Set(), n = addRule(el.dataset.n, el.dataset.c, months); changed(); saveTx([...months]); markDirty([], true); render();
-      toast(`${n} Überweisung${n === 1 ? "" : "en"} von „${el.dataset.n}“ zählen jetzt als Rückzahlung bei ${catName(el.dataset.c)}. Die Regel findest du unter Budgets.`); break; }
     case "edit-tx": { const t = state.tx.find(x => x.id === el.dataset.id); if (t) txSheet(t); break; }
     case "sel-tx": { const id = el.dataset.id; if (ui.sel.has(id)) ui.sel.delete(id); else ui.sel.add(id); const keep = scrollY; render(); scrollTo({top:keep}); break; }
     case "del-tx": deleteTx([el.dataset.id]); break;
